@@ -14,7 +14,7 @@ interface BarcodeScannerProps {
 export function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
-  const [scanType, setScanType] = useState<'native' | 'web-detector' | 'zxing' | 'loading'>('loading');
+  const [scanType, setScanType] = useState<'web-detector' | 'zxing' | 'loading'>('loading');
   const { t } = useAuth();
 
   const onScanRef = useRef(onScan);
@@ -32,40 +32,6 @@ export function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps) {
 
     const initScanner = async () => {
       if (typeof window === 'undefined') return;
-
-      try {
-        const { Capacitor } = await import('@capacitor/core');
-        const isNative = Capacitor.isNativePlatform();
-
-        if (isNative) {
-          setScanType('native');
-          const { BarcodeScanner: CapScanner } = await import('@capacitor-mlkit/barcode-scanning');
-
-          const checkPermission = async () => {
-            const status = await CapScanner.checkPermissions();
-            if (status.camera === 'granted') return true;
-            const request = await CapScanner.requestPermissions();
-            return request.camera === 'granted';
-          };
-
-          const hasPermission = await checkPermission();
-          if (!hasPermission) {
-            throw new Error('camera_access_denied');
-          }
-
-          if (!active) return;
-          const { barcodes } = await CapScanner.scan();
-          if (barcodes && barcodes.length > 0 && active) {
-            onScanRef.current(barcodes[0]!.rawValue);
-            onCloseRef.current();
-          } else {
-            onCloseRef.current();
-          }
-          return;
-        }
-      } catch (nativeErr) {
-        console.warn('Native scanner not available, falling back to Web:', nativeErr);
-      }
 
       try {
         const tempReader = new BrowserMultiFormatReader();
@@ -214,14 +180,6 @@ export function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps) {
           </div>
         )}
 
-        {scanType === 'native' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 text-white z-10 p-6 text-center">
-            <Camera className="w-12 h-12 text-green-500 animate-pulse mb-4" />
-            <p className="font-bold mb-2">{t('native_scanner_active') || 'Native Barcode Scanner Active'}</p>
-            <p className="text-xs text-white/60">{t('native_scanner_hint') || 'Scanning using high-performance Google ML Kit'}</p>
-          </div>
-        )}
-
         <video
           ref={videoRef}
           className="w-full h-full object-cover"
@@ -229,23 +187,19 @@ export function BarcodeScanner({ onScan, onClose }: BarcodeScannerProps) {
           muted
         />
 
-        {scanType !== 'native' && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none bg-black/40">
-            <div className="w-[85%] max-w-sm h-40 border-2 border-green-500 rounded-2xl relative bg-transparent flex flex-col justify-between overflow-hidden">
-              <div className="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-green-500 rounded-tl-md" />
-              <div className="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-green-500 rounded-tr-md" />
-              <div className="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-green-500 rounded-bl-md" />
-              <div className="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-green-500 rounded-br-md" />
-              <div className="w-full h-0.5 bg-green-500 animate-[pulse_2s_ease-in-out_infinite] shadow-[0_0_8px_2px_rgba(34,197,94,0.6)] my-auto" />
-            </div>
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none bg-black/40">
+          <div className="w-[85%] max-w-sm h-40 border-2 border-green-500 rounded-2xl relative bg-transparent flex flex-col justify-between overflow-hidden">
+            <div className="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-green-500 rounded-tl-md" />
+            <div className="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-green-500 rounded-tr-md" />
+            <div className="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-green-500 rounded-bl-md" />
+            <div className="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-green-500 rounded-br-md" />
+            <div className="w-full h-0.5 bg-green-500 animate-[pulse_2s_ease-in-out_infinite] shadow-[0_0_8px_2px_rgba(34,197,94,0.6)] my-auto" />
           </div>
-        )}
+        </div>
 
-        {scanType !== 'native' && (
-          <p className="absolute bottom-10 text-white/90 font-bold text-xs bg-black/75 px-4 py-2.5 rounded-full text-center max-w-[90%] backdrop-blur-sm tracking-wide z-10">
-            {t('align_barcode_hint') || 'Align barcode inside the frame (Bring it closer to scan)'}
-          </p>
-        )}
+        <p className="absolute bottom-10 text-white/90 font-bold text-xs bg-black/75 px-4 py-2.5 rounded-full text-center max-w-[90%] backdrop-blur-sm tracking-wide z-10">
+          {t('align_barcode_hint') || 'Align barcode inside the frame (Bring it closer to scan)'}
+        </p>
       </div>
     </div>
   );
