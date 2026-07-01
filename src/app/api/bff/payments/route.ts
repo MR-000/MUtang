@@ -8,7 +8,7 @@ export async function GET(req: Request) {
   try {
     const { data, error } = await supabase!
       .from('payments')
-      .select('id, debt_id, amount, method, paid_at, status, type, reference, debts ( customers (name) )')
+      .select('id, debt_id, amount, method, paid_at, reference_no, debts ( customers (name) )')
       .eq('user_id', user!.id)
       .order('paid_at', { ascending: false });
 

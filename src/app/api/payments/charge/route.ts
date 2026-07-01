@@ -60,7 +60,7 @@ export async function POST(req: Request) {
       decimals.sort(() => Math.random() - 0.5);
 
       for (const dec of decimals) {
-        const candidate = Number(((Number(amount) * 10) + dec).toFixed(2));
+        const candidate = Number((Number(amount) + dec).toFixed(2));
         if (!activeUniqueAmounts.has(candidate)) {
           uniqueAmount = candidate;
           found = true;
@@ -74,7 +74,7 @@ export async function POST(req: Request) {
     } else if (method === 'solana_usdt' || method === 'solana_usdc') {
       const token = method === 'solana_usdt' ? 'usdt' : 'usdc';
       const phpRate = await getPhpExchangeRate(token);
-      const requiredDollar = (Number(amount) * 10) / phpRate;
+      const requiredDollar = Number(amount) / phpRate;
       uniqueAmount = Number(requiredDollar.toFixed(4));
     }
 

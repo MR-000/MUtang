@@ -27,11 +27,21 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { action, ...data } = body;
 
+    // Check if the current logged-in user is an admin
+    const { data: userProfile } = await supabase!
+      .from('profiles')
+      .select('is_admin')
+      .eq('id', user!.id)
+      .single();
+
+    // Security check: only admins can deduct credit for other users, regular users can only deduct their own credit.
+    const targetUserId = (userProfile?.is_admin && data.user_id) ? data.user_id : user!.id;
+
     switch (action) {
       case 'deduct': {
         const { error: rpcError } = await supabase!
           .rpc('deduct_credit', {
-            p_user_id: data.user_id,
+            p_user_id: targetUserId,
             p_amount: data.amount,
             p_loan_id: data.loan_id ?? null,
           });
@@ -44,7 +54,7 @@ export async function POST(req: Request) {
         const { data: profileData, error: fetchError } = await supabase!
           .from('profiles')
           .select('credit')
-          .eq('id', data.user_id)
+          .eq('id', targetUserId)
           .single();
 
         if (fetchError) return errorResponse(fetchError);
@@ -55,7 +65,7 @@ export async function POST(req: Request) {
         const { error: updateError } = await supabase!
           .from('profiles')
           .update({ credit: newCredit })
-          .eq('id', data.user_id);
+          .eq('id', targetUserId);
 
         if (updateError) return errorResponse(updateError);
         return NextResponse.json({ success: true, credit: newCredit });

@@ -10,25 +10,64 @@ let cachedFontBytes: ArrayBuffer | null = null;
 
 async function getFontBytes() {
   if (cachedFontBytes) return cachedFontBytes;
-  // googlefonts 공식 noto-cjk 레포지토리의 Korean NotoSans CJK OTF 경로로 수정 (가장 확실하게 실존하며 다운로드 가능)
+  
+  const localFontPath = path.join(process.cwd(), 'public', 'NotoSansCJKkr-Regular.otf');
+  
+  // Try to load from local file cache first to prevent slow fetches
+  if (fs.existsSync(localFontPath)) {
+    try {
+      const buffer = fs.readFileSync(localFontPath);
+      cachedFontBytes = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+      return cachedFontBytes;
+    } catch (e) {
+      console.error('Failed to read local font cache:', e);
+    }
+  }
+
+  // Google Fonts or Github fallback with auto local caching
   const fontUrl = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf';
   try {
     const res = await fetch(fontUrl);
     if (!res.ok) {
       throw new Error(`Font server returned status: ${res.status}`);
     }
-    cachedFontBytes = await res.arrayBuffer();
+    const arrayBuffer = await res.arrayBuffer();
+    cachedFontBytes = arrayBuffer;
+    
+    // Save to local cache asynchronously for next requests
+    try {
+      const dir = path.dirname(localFontPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(localFontPath, Buffer.from(arrayBuffer));
+    } catch (writeErr) {
+      console.error('Failed to write local font cache:', writeErr);
+    }
+    
     return cachedFontBytes;
   } catch (error) {
     console.error('Failed to download Noto Sans CJK KR font from primary URL:', error);
-    // 예비 gstatic fallback 주소 유지
     const fallbackUrl = 'https://fonts.gstatic.com/s/notosanskr/v35/yGy47oWpbf3gURWgcQ2oO7mRL1A.ttf';
     try {
       const fallbackRes = await fetch(fallbackUrl);
       if (!fallbackRes.ok) {
         throw new Error(`Fallback returned status: ${fallbackRes.status}`);
       }
-      cachedFontBytes = await fallbackRes.arrayBuffer();
+      const arrayBuffer = await fallbackRes.arrayBuffer();
+      cachedFontBytes = arrayBuffer;
+      
+      // Save fallback to local cache
+      try {
+        const dir = path.dirname(localFontPath);
+        if (!fs.existsSync(dir)) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.writeFileSync(localFontPath, Buffer.from(arrayBuffer));
+      } catch (writeErr) {
+        console.error('Failed to write local font cache for fallback:', writeErr);
+      }
+      
       return cachedFontBytes;
     } catch (fallbackError) {
       console.error('Failed to download Noto Sans KR font from fallback URL:', fallbackError);
@@ -179,36 +218,57 @@ export async function POST(req: NextRequest) {
         const supabase = createSupabaseClient(supabaseUrl, supabaseKey, {
           global: { headers: userToken ? { Authorization: `Bearer ${userToken}` } : {} }
         });
+        
+        // Query loan and related profiles in a single query
         const { data: loanData, error: loanError } = await supabase
           .from('loans')
-          .select('status, verification_evidence, signature_data, lender_id, borrower_id')
+          .select('status, verification_evidence, signature_data, lender_id, borrower_id, amount, repay_amount, description, due_date, created_at, lender:profiles!loans_lender_id_fkey(full_name, phone_number, gcash_number), borrower:profiles!loans_borrower_id_fkey(full_name, phone_number, gcash_number)')
           .eq('id', id)
           .single();
 
-        if (loanError) {
-          console.error('[PDF API] DB Loan Load Error:', loanError);
+        if (loanError || !loanData) {
+          console.error('[PDF API] DB Loan Load Error or Unauthenticated:', loanError);
+          return NextResponse.json(
+            { error: 'Failed to authorize or verify the loan record from DB.' },
+            { status: 403 }
+          );
         }
         
         let dbLenderGcash = '';
         let dbBorrowerGcash = '';
 
-        if (!loanError && loanData) {
+        if (loanData) {
           console.log('[PDF API] DB Load Success. status:', loanData.status);
           
-          // profiles 테이블에서 대주/차주의 GCash 번호 가져오기
-          const { data: profilesData, error: profilesError } = await supabase
-            .from('profiles')
-            .select('id, gcash_number')
-            .in('id', [loanData.lender_id, loanData.borrower_id]);
+          // Force binding database values to prevent client-side forgery
+          amount = `₱${Number(loanData.amount).toFixed(2)}`;
+          repayAmount = loanData.repay_amount ? `₱${Number(loanData.repay_amount).toFixed(2)}` : '-';
           
-          if (profilesError) {
-            console.error('[PDF API] DB Profiles Load Error:', profilesError);
-          } else if (profilesData) {
-            const lenderProf = profilesData.find(p => p.id === loanData.lender_id);
-            const borrowerProf = profilesData.find(p => p.id === loanData.borrower_id);
-            dbLenderGcash = lenderProf?.gcash_number || '';
-            dbBorrowerGcash = borrowerProf?.gcash_number || '';
+          if (loanData.amount && loanData.repay_amount && Number(loanData.amount) > 0) {
+            const interest = ((Number(loanData.repay_amount) - Number(loanData.amount)) / Number(loanData.amount)) * 100;
+            interestRate = `${interest.toFixed(1)}%`;
+          } else {
+            interestRate = '-';
           }
+          
+          dueDate = loanData.due_date || '-';
+          localDescription = loanData.description || '-';
+          enDescription = loanData.description || '-';
+          
+          if (loanData.created_at) {
+            const cDate = new Date(loanData.created_at);
+            transactionDate = cDate.toISOString().replace('T', ' ').substring(0, 16);
+          }
+          
+          const dbLender: any = Array.isArray(loanData.lender) ? loanData.lender[0] : loanData.lender;
+          const dbBorrower: any = Array.isArray(loanData.borrower) ? loanData.borrower[0] : loanData.borrower;
+
+          lenderName = dbLender?.full_name || '-';
+          lenderPhone = dbLender?.phone_number || '-';
+          borrowerName = dbBorrower?.full_name || '-';
+          
+          dbLenderGcash = dbLender?.gcash_number || '';
+          dbBorrowerGcash = dbBorrower?.gcash_number || '';
 
           if (['pending_signature', 'waiting_transfer', 'waiting_receipt'].includes(loanData.status)) {
             isPendingSignature = true;
@@ -246,6 +306,7 @@ export async function POST(req: NextRequest) {
         body.dbBorrowerGcash = dbBorrowerGcash;
       } catch (dbErr) {
         console.error('[PDF API] DB fallback error:', dbErr);
+        return NextResponse.json({ error: 'Internal server error validating PDF parameters.' }, { status: 500 });
       }
     }
 
