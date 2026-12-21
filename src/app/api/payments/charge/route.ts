@@ -38,7 +38,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid payment method' }, { status: 400 });
     }
 
-    const expiresAt = new Date(Date.now() + 3 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
     let uniqueAmount = Number(amount);
 

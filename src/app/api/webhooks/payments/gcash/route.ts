@@ -1,6 +1,31 @@
 import { NextResponse } from 'next/server';
 import { serviceClient } from '@/lib/supabase-service';
-import crypto from 'crypto';
+import { parseGcashMessage } from '@/lib/gcash-parser';
+
+type WebhookLogStatus = 'success' | 'duplicate' | 'unmatched' | 'parse_failed' | 'error' | 'unauthorized';
+
+interface WebhookLogEntry {
+  source: string;
+  package_name: string | null;
+  device_id: string | null;
+  raw_message: string;
+  parsed_amount: number | null;
+  parsed_ref_no: string | null;
+  is_hash_ref: boolean;
+  status: WebhookLogStatus;
+  reason: string;
+}
+
+async function writeWebhookLog(entry: WebhookLogEntry): Promise<void> {
+  try {
+    const { error } = await serviceClient.from('gcash_webhook_logs').insert(entry);
+    if (error) {
+      console.error('[GCash Webhook] Failed to insert audit log:', error.message);
+    }
+  } catch (logError) {
+    console.error('[GCash Webhook] Audit log exception:', logError);
+  }
+}
 
 function verifyWebhookAuth(req: Request): NextResponse | null {
   const apiKey = req.headers.get('x-api-key');
@@ -14,44 +39,184 @@ function verifyWebhookAuth(req: Request): NextResponse | null {
   return null;
 }
 
+function classifyRpcFailure(errorMessage: string): WebhookLogStatus {
+  const lower = errorMessage.toLowerCase();
+  if (lower.includes('already processed') || lower.includes('duplicate')) {
+    return 'duplicate';
+  }
+  if (lower.includes('no active matching') || lower.includes('expired')) {
+    return 'unmatched';
+  }
+  return 'error';
+}
+
 export async function POST(req: Request) {
+  let rawMessage = '';
+  let source = 'webhook';
+  let packageName: string | null = null;
+  let deviceId: string | null = null;
+
   try {
     const authError = verifyWebhookAuth(req);
-    if (authError) return authError;
-
-    const { message } = await req.json();
-
-    if (!message) {
-      return NextResponse.json({ message: "No message content" }, { status: 200 });
+    if (authError) {
+      if (authError.status === 401) {
+        await writeWebhookLog({
+          source: 'webhook',
+          package_name: null,
+          device_id: null,
+          raw_message: '[redacted: unauthorized request]',
+          parsed_amount: null,
+          parsed_ref_no: null,
+          is_hash_ref: false,
+          status: 'unauthorized',
+          reason: 'Invalid x-api-key header',
+        });
+      }
+      return authError;
     }
 
-    const amountRegex = /received\s+([0-9.]+)\s*PHP/i;
-    const amountMatch = message.match(amountRegex);
+    const body = await req.json();
+    rawMessage = typeof body?.message === 'string' ? body.message : '';
+    source = typeof body?.source === 'string' && body.source.trim() ? body.source.trim().slice(0, 40) : 'webhook';
+    packageName = typeof body?.packageName === 'string' && body.packageName.trim() ? body.packageName.trim().slice(0, 120) : null;
+    deviceId = typeof body?.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim().slice(0, 120) : null;
 
-    const refRegex = /Ref\.\s*No\.\s*([0-9]+)/i;
-    const refMatch = message.match(refRegex);
-
-    if (!amountMatch) {
-      return NextResponse.json({ message: "Not a valid transaction message" }, { status: 200 });
+    if (!rawMessage.trim()) {
+      await writeWebhookLog({
+        source,
+        package_name: packageName,
+        device_id: deviceId,
+        raw_message: rawMessage,
+        parsed_amount: null,
+        parsed_ref_no: null,
+        is_hash_ref: false,
+        status: 'parse_failed',
+        reason: 'Empty message content',
+      });
+      return NextResponse.json({ status: 'parse_failed', message: 'No message content' }, { status: 200 });
     }
 
-    const receivedAmount = parseFloat(amountMatch[1]);
-    const referenceNo = refMatch ? refMatch[1] : `TEMP_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const parsed = parseGcashMessage(rawMessage);
+
+    if (!parsed.isIncoming || parsed.amount === null) {
+      const reason = parsed.isIncoming
+        ? 'Could not extract valid PHP amount from message'
+        : 'Message is not an incoming GCash deposit notification';
+
+      await writeWebhookLog({
+        source,
+        package_name: packageName,
+        device_id: deviceId,
+        raw_message: parsed.normalizedMessage,
+        parsed_amount: parsed.amount,
+        parsed_ref_no: parsed.effectiveRefNo,
+        is_hash_ref: parsed.isHashRef,
+        status: 'parse_failed',
+        reason,
+      });
+
+      return NextResponse.json(
+        {
+          status: 'parse_failed',
+          message: reason,
+          refNo: parsed.effectiveRefNo,
+          isHashRef: parsed.isHashRef,
+        },
+        { status: 200 }
+      );
+    }
 
     const gcashSecret = process.env.GCASH_WEBHOOK_SECRET;
     const { data, error } = await serviceClient.rpc('complete_gcash_deposit', {
-      p_received_amount: receivedAmount,
-      p_ref_no: referenceNo,
+      p_received_amount: parsed.amount,
+      p_ref_no: parsed.effectiveRefNo,
       p_secret: gcashSecret || null,
     });
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      await writeWebhookLog({
+        source,
+        package_name: packageName,
+        device_id: deviceId,
+        raw_message: parsed.normalizedMessage,
+        parsed_amount: parsed.amount,
+        parsed_ref_no: parsed.effectiveRefNo,
+        is_hash_ref: parsed.isHashRef,
+        status: 'error',
+        reason: error.message,
+      });
+      return NextResponse.json({ status: 'error', error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ message: "Payment webhook processed" }, { status: 200 });
+    const rpcResult = (data ?? {}) as { success?: boolean; error?: string; user_id?: string; credited_amount?: number };
+
+    if (!rpcResult.success) {
+      const reason = rpcResult.error || 'Deposit matching failed';
+      const status = classifyRpcFailure(reason);
+
+      await writeWebhookLog({
+        source,
+        package_name: packageName,
+        device_id: deviceId,
+        raw_message: parsed.normalizedMessage,
+        parsed_amount: parsed.amount,
+        parsed_ref_no: parsed.effectiveRefNo,
+        is_hash_ref: parsed.isHashRef,
+        status,
+        reason,
+      });
+
+      return NextResponse.json(
+        {
+          status,
+          message: reason,
+          amount: parsed.amount,
+          refNo: parsed.effectiveRefNo,
+          isHashRef: parsed.isHashRef,
+        },
+        { status: 200 }
+      );
+    }
+
+    await writeWebhookLog({
+      source,
+      package_name: packageName,
+      device_id: deviceId,
+      raw_message: parsed.normalizedMessage,
+      parsed_amount: parsed.amount,
+      parsed_ref_no: parsed.effectiveRefNo,
+      is_hash_ref: parsed.isHashRef,
+      status: 'success',
+      reason: `Matched and credited ${rpcResult.credited_amount ?? 0}`,
+    });
+
+    return NextResponse.json(
+      {
+        status: 'success',
+        message: 'Payment webhook processed',
+        amount: parsed.amount,
+        refNo: parsed.effectiveRefNo,
+        isHashRef: parsed.isHashRef,
+        creditedAmount: rpcResult.credited_amount ?? null,
+      },
+      { status: 200 }
+    );
   } catch (error) {
-    console.error('[GCash SMS Webhook] Webhook processing failed:', error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    const message = error instanceof Error ? error.message : 'Internal Server Error';
+    console.error('[GCash Webhook] Webhook processing failed:', error);
+
+    await writeWebhookLog({
+      source,
+      package_name: packageName,
+      device_id: deviceId,
+      raw_message: rawMessage || '[unreadable payload]',
+      parsed_amount: null,
+      parsed_ref_no: null,
+      is_hash_ref: false,
+      status: 'error',
+      reason: message,
+    });
+
+    return NextResponse.json({ status: 'error', error: 'Internal Server Error' }, { status: 500 });
   }
 }
