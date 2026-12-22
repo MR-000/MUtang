@@ -32,21 +32,11 @@ export default function Login() {
   const handleSendOtp = async (e: React.FormEvent, currentMode: 'login' | 'signup') => {
     e.preventDefault();
     
-    // Admin ID Bypass Detection (server-side check)
-    try {
-      const res = await fetch('/api/auth/check-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: phoneNumber }),
-      });
-      const { isAdmin } = await res.json();
-      if (isAdmin) {
-        setStep('admin_pass');
-        toast.info(t('toast_admin_detected'));
-        return;
-      }
-    } catch {
-      // fall through to normal flow on network error
+    // Route email identifiers to admin password step; server verifies admin role in /api/auth/admin-login
+    if (phoneNumber.trim().includes('@')) {
+      setStep('admin_pass');
+      toast.info(t('toast_admin_detected'));
+      return;
     }
 
     setLoading(true);
