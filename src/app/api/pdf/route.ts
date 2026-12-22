@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { createClient } from '@/lib/supabase-server';
 import { serviceClient } from '@/lib/supabase-service';
+import { decryptPii } from '@/lib/pii-crypto';
 import type { ScheduleItem } from '@/lib/loan-contract';
 
 type PdfDocType =
@@ -372,11 +373,11 @@ export async function POST(req: NextRequest) {
     const dbBorrower = Array.isArray(loanData.borrower) ? loanData.borrower[0] : loanData.borrower;
 
     const lenderName = dbLender?.full_name || NOT_SPECIFIED;
-    const lenderPhone = dbLender?.phone || NOT_SPECIFIED;
-    const lenderGcash = dbLender?.gcash_number || NOT_SPECIFIED;
+    const lenderPhone = decryptPii(dbLender?.phone) || NOT_SPECIFIED;
+    const lenderGcash = decryptPii(dbLender?.gcash_number) || NOT_SPECIFIED;
     const borrowerName = dbBorrower?.full_name || NOT_SPECIFIED;
-    const borrowerPhone = dbBorrower?.phone || NOT_SPECIFIED;
-    const borrowerGcash = dbBorrower?.gcash_number || NOT_SPECIFIED;
+    const borrowerPhone = decryptPii(dbBorrower?.phone) || NOT_SPECIFIED;
+    const borrowerGcash = decryptPii(dbBorrower?.gcash_number) || NOT_SPECIFIED;
 
     const evidence = parseJsonObject(loanData.verification_evidence);
     const dbPhotos = evidence?.photos && typeof evidence.photos === 'object' ? evidence.photos : null;

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { withAuth, errorResponse } from '@/lib/bff-helpers';
+import { encryptPii, decryptPii, maskPhone, maskGcash, maskIdNumber } from '@/lib/pii-crypto';
 
 const PROTECTED_COLUMNS = [
   'is_admin',
@@ -67,16 +68,29 @@ export async function GET(req: Request) {
         rejected_reason: null,
         credit: 0,
         gcash_number: null,
+        gcash_number_masked: null,
         gcash_qr_url: null,
         solana_wallet: null,
         id_number: null,
+        id_number_masked: null,
+        phone_masked: null,
         id_expiry: null,
         is_admin: false,
       });
     }
 
+    const decryptedPhone = decryptPii(data.phone);
+    const decryptedGcash = decryptPii(data.gcash_number);
+    const decryptedIdNumber = decryptPii(data.id_number);
+
     return NextResponse.json({
       ...data,
+      phone: decryptedPhone,
+      phone_masked: maskPhone(decryptedPhone),
+      gcash_number: decryptedGcash,
+      gcash_number_masked: maskGcash(decryptedGcash),
+      id_number: decryptedIdNumber,
+      id_number_masked: maskIdNumber(decryptedIdNumber),
       is_admin: data.is_admin === true,
       email: data.email || user.email || null,
     });
@@ -118,6 +132,19 @@ export async function PATCH(req: Request) {
       if (body[key] !== undefined) {
         updates[key] = body[key];
       }
+    }
+
+    // 민감 개인정보 항목 AES-256-GCM 암호화 저장
+    if ('phone' in updates) {
+      updates.phone = encryptPii(typeof updates.phone === 'string' ? updates.phone : null);
+    }
+    if ('gcash_number' in updates) {
+      updates.gcash_number = encryptPii(
+        typeof updates.gcash_number === 'string' ? updates.gcash_number : null
+      );
+    }
+    if ('id_number' in updates) {
+      updates.id_number = encryptPii(typeof updates.id_number === 'string' ? updates.id_number : null);
     }
 
     // 레거시 필드명 id_expiry -> 실제 DB 컬럼명 id_expiry_date 로 매핑

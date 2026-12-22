@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withAuth, requireAdmin, errorResponse, createNotification } from '@/lib/bff-helpers';
 import { serviceClient } from '@/lib/supabase-service';
+import { maskPhone, maskIdNumber } from '@/lib/pii-crypto';
 
 const VALID_TIERS = ['Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond'] as const;
 
@@ -25,7 +26,12 @@ export async function GET(req: Request) {
           .order('updated_at', { ascending: false });
 
         if (error) return errorResponse(error);
-        return NextResponse.json(data || []);
+        const maskedProfiles = (data || []).map((p: any) => ({
+          ...p,
+          phone: maskPhone(p.phone),
+          id_number: maskIdNumber(p.id_number),
+        }));
+        return NextResponse.json(maskedProfiles);
       }
 
       case 'deposits': {
@@ -46,7 +52,7 @@ export async function GET(req: Request) {
             .select('id, full_name, phone, email')
             .in('id', userIds);
           for (const p of profs || []) {
-            profileMap.set(p.id, { full_name: p.full_name, phone: p.phone, email: p.email });
+            profileMap.set(p.id, { full_name: p.full_name, phone: maskPhone(p.phone), email: p.email });
           }
         }
 
@@ -66,7 +72,12 @@ export async function GET(req: Request) {
           .order('created_at', { ascending: false });
 
         if (error) return errorResponse(error);
-        return NextResponse.json(data || []);
+        const maskedProfiles = (data || []).map((p: any) => ({
+          ...p,
+          phone: maskPhone(p.phone),
+          id_number: maskIdNumber(p.id_number),
+        }));
+        return NextResponse.json(maskedProfiles);
       }
 
       case 'stats': {

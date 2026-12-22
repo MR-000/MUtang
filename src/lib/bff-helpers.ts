@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase-server';
 import { serviceClient } from '@/lib/supabase-service';
+import { decryptPii, maskPhone, maskGcash } from '@/lib/pii-crypto';
 
 export interface PartyProfile {
   id: string;
@@ -10,8 +11,10 @@ export interface PartyProfile {
   is_id_verified: boolean | null;
   verification_status: string | null;
   gcash_number?: string | null;
+  gcash_number_masked?: string | null;
   gcash_qr_url?: string | null;
   phone?: string | null;
+  phone_masked?: string | null;
   solana_wallet?: string | null;
 }
 
@@ -135,7 +138,19 @@ export async function getPartyProfile(
       .maybeSingle();
 
     if (error || !data) return null;
-    return data as unknown as PartyProfile;
+    const profile = data as unknown as PartyProfile;
+    if (includePaymentInfo) {
+      const plainPhone = decryptPii(profile.phone);
+      const plainGcash = decryptPii(profile.gcash_number);
+      return {
+        ...profile,
+        phone: plainPhone,
+        phone_masked: maskPhone(plainPhone),
+        gcash_number: plainGcash,
+        gcash_number_masked: maskGcash(plainGcash),
+      };
+    }
+    return profile;
   } catch (e) {
     console.error('[getPartyProfile] 조회 실패:', e);
     return null;
@@ -165,7 +180,19 @@ export async function getPartyProfiles(
     }
 
     for (const row of data as unknown as PartyProfile[]) {
-      map.set(row.id, row);
+      if (includePaymentInfo) {
+        const plainPhone = decryptPii(row.phone);
+        const plainGcash = decryptPii(row.gcash_number);
+        map.set(row.id, {
+          ...row,
+          phone: plainPhone,
+          phone_masked: maskPhone(plainPhone),
+          gcash_number: plainGcash,
+          gcash_number_masked: maskGcash(plainGcash),
+        });
+      } else {
+        map.set(row.id, row);
+      }
     }
     return map;
   } catch (e) {
