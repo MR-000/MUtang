@@ -15,6 +15,7 @@ import { Input } from './input';
 import { Loader2, Send, Mail } from 'lucide-react';
 import { bffPost } from '@/lib/bff-client';
 import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext';
 
 interface ContactModalProps {
   open: boolean;
@@ -22,28 +23,29 @@ interface ContactModalProps {
 }
 
 export default function ContactModal({ open, onOpenChange }: ContactModalProps) {
+  const { t } = useAuth();
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
 
   const handleSend = async () => {
     if (!message.trim()) {
-      toast.error('문의 내용을 입력해주세요.');
+      toast.error(t('contact_message_required'));
       return;
     }
 
     setSending(true);
     try {
       await bffPost('/api/contact', {
-        subject: subject.trim() || '문의사항',
+        subject: subject.trim() || t('contact_default_subject'),
         message: message.trim(),
       });
-      toast.success('문의가 전송되었습니다. 빠른 시일 내에 답변드리겠습니다.');
+      toast.success(t('contact_sent_success'));
       setSubject('');
       setMessage('');
       onOpenChange(false);
     } catch (err: any) {
-      toast.error(err.message || '문의 전송에 실패했습니다.');
+      toast.error(err.message || t('contact_send_failed'));
     } finally {
       setSending(false);
     }
@@ -57,29 +59,30 @@ export default function ContactModal({ open, onOpenChange }: ContactModalProps) 
             <div className="w-9 h-9 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
               <Mail className="w-4 h-4 text-blue-600" />
             </div>
-            <DialogTitle>관리자에게 문의</DialogTitle>
+            <DialogTitle>{t('contact_modal_title')}</DialogTitle>
           </div>
           <DialogDescription>
-            앱 사용 중 불편한 점이나 문의사항을 보내주세요. 관리자에게 앱 알림과 이메일로 전달됩니다.
+            {t('contact_modal_desc')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-2">
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-500">제목 (선택)</label>
+            <label className="text-xs font-semibold text-slate-500">{t('contact_subject_label')}</label>
             <Input
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="문의 제목을 입력하세요"
+              placeholder={t('contact_subject_placeholder')}
               maxLength={100}
+              className="min-h-[44px]"
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-500">문의 내용 *</label>
+            <label className="text-xs font-semibold text-slate-500">{t('contact_message_label')}</label>
             <textarea
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="문의하실 내용을 자세히 적어주세요..."
+              placeholder={t('contact_message_placeholder')}
               rows={5}
               maxLength={2000}
               className="w-full resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-slate-400"
@@ -88,21 +91,21 @@ export default function ContactModal({ open, onOpenChange }: ContactModalProps) 
           </div>
         </div>
 
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>
-            취소
+        <DialogFooter className="gap-2">
+          <DialogClose render={<Button variant="outline" className="min-h-[44px] h-11" />}>
+            {t('cancel')}
           </DialogClose>
           <Button
             onClick={handleSend}
             disabled={sending || !message.trim()}
-            className="bg-blue-600 hover:bg-blue-700 text-white"
+            className="min-h-[44px] h-11 bg-blue-600 hover:bg-blue-700 text-white"
           >
             {sending ? (
               <Loader2 className="w-4 h-4 animate-spin mr-1" />
             ) : (
               <Send className="w-4 h-4 mr-1" />
             )}
-            {sending ? '전송 중...' : '보내기'}
+            {sending ? t('contact_sending') : t('contact_send_btn')}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,8 +1,8 @@
 import * as ort from 'onnxruntime-web';
 import { fetchWithCache } from './cache-helper';
+import { configureOrtEnv, getAssetUrl } from './ort-config';
 
-// ORT Wasm 경로 설정 (public 폴더)
-ort.env.wasm.wasmPaths = '/';
+configureOrtEnv();
 
 declare const cv: any;
 
@@ -28,7 +28,7 @@ export class OcrRunner {
 
     try {
       if (onProgress) onProgress('Loading character dictionary...');
-      const dictBuffer = await fetchWithCache('/models/ppocr_keys_v1.txt', onProgress);
+      const dictBuffer = await fetchWithCache(getAssetUrl('models/ppocr_keys_v1.txt'), onProgress);
       const textDecoder = new TextDecoder('utf-8');
       const dictText = textDecoder.decode(dictBuffer);
       
@@ -39,14 +39,14 @@ export class OcrRunner {
       this.charDict.push(''); 
 
       if (onProgress) onProgress('Loading PP-OCRv6 Text Detection Model (9.8MB)...');
-      const detBuffer = await fetchWithCache('/models/ch_PP-OCRv6_det_infer.onnx', onProgress);
+      const detBuffer = await fetchWithCache(getAssetUrl('models/ch_PP-OCRv6_det_infer.onnx'), onProgress);
       this.detSession = await ort.InferenceSession.create(detBuffer, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all'
       });
 
       if (onProgress) onProgress('Loading PP-OCRv6 Text Recognition Model (76.6MB)...');
-      const recBuffer = await fetchWithCache('/models/ch_PP-OCRv6_rec_infer.onnx', onProgress);
+      const recBuffer = await fetchWithCache(getAssetUrl('models/ch_PP-OCRv6_rec_infer.onnx'), onProgress);
       this.recSession = await ort.InferenceSession.create(recBuffer, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all'

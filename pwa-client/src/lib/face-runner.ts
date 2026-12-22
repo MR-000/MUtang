@@ -1,13 +1,26 @@
 import * as ort from 'onnxruntime-web';
 import { fetchWithCache } from './cache-helper';
+import { configureOrtEnv, getAssetUrl } from './ort-config';
 
-ort.env.wasm.wasmPaths = '/';
+configureOrtEnv();
 
 declare const cv: any;
+
+export type FaceMatchDecision = 'auto_pass' | 'manual_review' | 'retry';
+
+export const FACE_MATCH_AUTO_PASS_THRESHOLD = 0.55;
+export const FACE_MATCH_MANUAL_REVIEW_THRESHOLD = 0.40;
 
 export interface FaceDetectionResult {
   box: [number, number, number, number]; // [x1, y1, x2, y2]
   score: number;
+}
+
+export interface FacePoseResult {
+  detected: boolean;
+  box: [number, number, number, number] | null;
+  centerXRatio: number | null;
+  direction: 'left' | 'center' | 'right' | 'none';
 }
 
 export class FaceRunner {
@@ -25,13 +38,13 @@ export class FaceRunner {
 
     try {
       if (onProgress) onProgress('Loading InsightFace SCRFD Detection Model (2.4MB)...');
-      const detBuffer = await fetchWithCache('/models/det_500m.onnx', onProgress);
+      const detBuffer = await fetchWithCache(getAssetUrl('models/det_500m.onnx'), onProgress);
       this.detSession = await ort.InferenceSession.create(detBuffer, {
         executionProviders: ['wasm']
       });
 
       if (onProgress) onProgress('Loading InsightFace MobileFaceNet Embedding Model (13MB)...');
-      const embedBuffer = await fetchWithCache('/models/w600k_mbf.onnx', onProgress);
+      const embedBuffer = await fetchWithCache(getAssetUrl('models/w600k_mbf.onnx'), onProgress);
       this.embedSession = await ort.InferenceSession.create(embedBuffer, {
         executionProviders: ['wasm']
       });
@@ -50,6 +63,7 @@ export class FaceRunner {
   async compareFaces(canvasA: HTMLCanvasElement, canvasB: HTMLCanvasElement): Promise<{
     similarity: number;
     match: boolean;
+    decision: FaceMatchDecision;
   }> {
     if (!this.isInitialized || !this.embedSession) {
       throw new Error('Face Runner is not initialized');
@@ -66,12 +80,50 @@ export class FaceRunner {
     }
 
     const similarity = this.cosineSimilarity(embeddingA, embeddingB);
-    // 임계치 정책: MobileFaceNet의 경우 코사인 유사도 기준 대략 0.40 ~ 0.50 이상이면 동일인으로 판별
-    const match = similarity > 0.45;
+    // 3단계 판정 기준: 0.55 이상 자동 통과 후보 / 0.40~0.55 관리자 수동 확인 / 0.40 미만 재촬영 요청
+    const decision: FaceMatchDecision =
+      similarity >= FACE_MATCH_AUTO_PASS_THRESHOLD
+        ? 'auto_pass'
+        : similarity >= FACE_MATCH_MANUAL_REVIEW_THRESHOLD
+          ? 'manual_review'
+          : 'retry';
+    const match = decision !== 'retry';
 
     return {
       similarity,
-      match
+      match,
+      decision,
+    };
+  }
+
+  /**
+   * Liveness(동작 확인)용 단일 프레임 얼굴 위치 감지
+   * 정면(center) -> 좌측(left) -> 우측(right) 이동 여부를 가볍게 판별합니다.
+   */
+  async detectFacePose(canvas: HTMLCanvasElement): Promise<FacePoseResult> {
+    if (!this.isInitialized || !this.detSession) {
+      return { detected: false, box: null, centerXRatio: null, direction: 'none' };
+    }
+
+    const detSize = 640;
+    const { tensor: detInput, scaleX, scaleY } = this.preprocessDet(canvas, detSize, detSize);
+    const detOutputs = await this.detSession.run({ input: detInput });
+    const faceBox = this.postprocessDet(detOutputs, scaleX, scaleY);
+
+    if (!faceBox || canvas.width <= 0) {
+      return { detected: false, box: null, centerXRatio: null, direction: 'none' };
+    }
+
+    const centerX = (faceBox[0] + faceBox[2]) / 2;
+    const centerXRatio = centerX / canvas.width;
+    const direction =
+      centerXRatio < 0.40 ? 'left' : centerXRatio > 0.60 ? 'right' : 'center';
+
+    return {
+      detected: true,
+      box: faceBox,
+      centerXRatio,
+      direction,
     };
   }
 

@@ -5,8 +5,8 @@ ALTER TABLE public.system_settings ADD COLUMN IF NOT EXISTS value_text TEXT;
 DELETE FROM public.system_settings WHERE key = 'gcash_webhook_secret_hash';
 
 -- 3. Store webhook secrets as text (use generated values)
-UPDATE public.system_settings SET value_text = '5eFd1DBEb3A28f7a0cC496', description = 'GCash webhook secret for RPC auth' WHERE key = 'gcash_webhook_secret';
-UPDATE public.system_settings SET value_text = '8B2ea0bFf5d4CcEA97D316', description = 'Solana webhook secret for RPC auth' WHERE key = 'solana_webhook_secret';
+UPDATE public.system_settings SET value_text = 'REDACTED_SET_VIA_DASHBOARD', description = 'GCash webhook secret for RPC auth' WHERE key = 'gcash_webhook_secret';
+UPDATE public.system_settings SET value_text = 'REDACTED_SET_VIA_DASHBOARD', description = 'Solana webhook secret for RPC auth' WHERE key = 'solana_webhook_secret';
 
 -- 4. Update complete_gcash_deposit with secret verification
 CREATE OR REPLACE FUNCTION public.complete_gcash_deposit(

@@ -3,7 +3,7 @@ import { CameraCapture } from './components/CameraCapture';
 import { OcrRunner } from './lib/ocr-runner';
 import type { OcrResultLine } from './lib/ocr-runner';
 import { FaceRunner } from './lib/face-runner';
-import { detectDocumentCorners, transformPerspective, isOpenCVReady } from './lib/opencv-helper';
+import { detectDocumentCorners, transformPerspective, loadOpenCV } from './lib/opencv-helper';
 import { supabase } from './lib/supabase';
 import { ShieldCheck, Receipt, Cpu, Check, AlertTriangle, FileText, User, RefreshCw, Key, LogOut } from 'lucide-react';
 
@@ -21,10 +21,18 @@ export default function App() {
   const ocrRunnerRef = useRef<OcrRunner>(new OcrRunner());
   const faceRunnerRef = useRef<FaceRunner>(new FaceRunner());
 
-  // 상태 관리
-  const [initStatus, setInitStatus] = useState<string>('OpenCV.js 및 AI 엔진 초기화 대기 중...');
-  const [engineReady, setEngineReady] = useState(false);
+  // 탭별 지연 로드 상태 관리 (영수증=OCR만, KYC=얼굴만)
+  const ocrInitPromiseRef = useRef<Promise<void> | null>(null);
+  const faceInitPromiseRef = useRef<Promise<void> | null>(null);
+
+  const [ocrReady, setOcrReady] = useState(false);
+  const [faceReady, setFaceReady] = useState(false);
+  const [ocrInitStatus, setOcrInitStatus] = useState<string>('영수증 OCR 엔진 대기 중...');
+  const [faceInitStatus, setFaceInitStatus] = useState<string>('KYC 얼굴 인식 엔진 대기 중...');
   const [currentTab, setCurrentTab] = useState<'receipt' | 'kyc'>('receipt');
+
+  const engineReady = currentTab === 'receipt' ? ocrReady : faceReady;
+  const initStatus = currentTab === 'receipt' ? ocrInitStatus : faceInitStatus;
   
   // 카메라 촬영 모달 제어
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -60,20 +68,14 @@ export default function App() {
   const [dbKycStatus, setDbKycStatus] = useState<string>('');
   const [isSubmittingKyc, setIsSubmittingKyc] = useState(false);
 
+  // 현재 활성 탭에 필요한 OpenCV + AI 모델만 지연 로드
   useEffect(() => {
-    // 1. OpenCV.js 로딩 완료 확인 리스너 등록
-    if (isOpenCVReady()) {
-      initAiEngines();
+    if (currentTab === 'receipt') {
+      ensureOcrEngine();
     } else {
-      const handleCvReady = () => {
-        initAiEngines();
-      };
-      document.addEventListener('opencv-ready', handleCvReady);
-      return () => {
-        document.removeEventListener('opencv-ready', handleCvReady);
-      };
+      ensureFaceEngine();
     }
-  }, []);
+  }, [currentTab]);
 
   useEffect(() => {
     // 2. Supabase Auth 로그인 세션 복구 및 리스너 등록
@@ -88,18 +90,42 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  // ONNX Runtime Web AI 모델들 초기화
-  const initAiEngines = async () => {
-    try {
-      setInitStatus('PaddleOCR 및 InsightFace 모델 불러오는 중...');
-      await ocrRunnerRef.current.init((msg) => setInitStatus(msg));
-      await faceRunnerRef.current.init((msg) => setInitStatus(msg));
-      setEngineReady(true);
-      setInitStatus('모든 추론 엔진이 정상 로딩되었습니다.');
-    } catch (err: any) {
-      console.error(err);
-      setInitStatus(`초기화 실패: ${err.message}`);
-    }
+  // 영수증 탭 전용: OpenCV + PaddleOCR 모델만 지연 로드
+  const ensureOcrEngine = () => {
+    if (ocrReady || ocrInitPromiseRef.current) return;
+    ocrInitPromiseRef.current = (async () => {
+      try {
+        setOcrInitStatus('OpenCV.js 로딩 중...');
+        await loadOpenCV();
+        setOcrInitStatus('PaddleOCR 모델 불러오는 중...');
+        await ocrRunnerRef.current.init((msg) => setOcrInitStatus(msg));
+        setOcrReady(true);
+        setOcrInitStatus('OCR 엔진이 준비되었습니다.');
+      } catch (err: any) {
+        console.error(err);
+        ocrInitPromiseRef.current = null;
+        setOcrInitStatus(`OCR 초기화 실패: ${err.message}`);
+      }
+    })();
+  };
+
+  // KYC 탭 전용: OpenCV + InsightFace 모델만 지연 로드
+  const ensureFaceEngine = () => {
+    if (faceReady || faceInitPromiseRef.current) return;
+    faceInitPromiseRef.current = (async () => {
+      try {
+        setFaceInitStatus('OpenCV.js 로딩 중...');
+        await loadOpenCV();
+        setFaceInitStatus('InsightFace 얼굴 모델 불러오는 중...');
+        await faceRunnerRef.current.init((msg) => setFaceInitStatus(msg));
+        setFaceReady(true);
+        setFaceInitStatus('얼굴 인식 엔진이 준비되었습니다.');
+      } catch (err: any) {
+        console.error(err);
+        faceInitPromiseRef.current = null;
+        setFaceInitStatus(`얼굴 엔진 초기화 실패: ${err.message}`);
+      }
+    })();
   };
 
   // 모바일 Supabase 로그인 처리
@@ -379,13 +405,13 @@ export default function App() {
           <div className="flex items-center gap-1 bg-slate-900 rounded-full p-1 border border-slate-800">
             <button
               onClick={() => setCurrentTab('receipt')}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all ${currentTab === 'receipt' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+              className={`min-h-[44px] px-3 py-1.5 rounded-full text-xs font-bold transition-all ${currentTab === 'receipt' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
             >
               영수증 OCR
             </button>
             <button
               onClick={() => setCurrentTab('kyc')}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all ${currentTab === 'kyc' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+              className={`min-h-[44px] px-3 py-1.5 rounded-full text-xs font-bold transition-all ${currentTab === 'kyc' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
             >
               KYC 얼굴대조
             </button>
@@ -420,7 +446,7 @@ export default function App() {
               </div>
               <button
                 onClick={handleLogout}
-                className="flex items-center gap-1 text-red-400 hover:text-red-300 font-bold"
+                className="min-h-[44px] px-2 flex items-center gap-1 text-red-400 hover:text-red-300 font-bold"
               >
                 <LogOut className="w-3.5 h-3.5" /> 로그아웃
               </button>
@@ -448,7 +474,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-3.5 py-1.5 font-bold transition flex items-center gap-1"
+                className="min-h-[44px] bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-3.5 py-1.5 font-bold transition flex items-center gap-1"
               >
                 <Key className="w-3.5 h-3.5" /> 연결
               </button>

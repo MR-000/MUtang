@@ -26,8 +26,19 @@ const OUTGOING_KEYWORDS = [
   /successfully\s+paid/i,
   /payment\s+to\s+/i,
   /withdrawn/i,
-  /deducted/i,
+  // 'deducted' 는 입금 안내문(수수료 deducted 등)에도 나오므로 출금 키워드에서 제외하고 아래 별도 판정 사용
 ];
+
+// 명확한 입금 문구: 이것이 있으면 'deducted' 같은 모호한 단어가 있어도 입금으로 판정
+const STRONG_INCOMING = [
+  /you\s+have\s+received/i,
+  /received\s+(?:php|p|₱)\s*[0-9]/i,
+  /was\s+sent\s+to\s+you/i,
+  /sent\s+you\s+(?:php|p|₱)?\s*[0-9]/i,
+  /\bcredited\b/i,
+];
+// 모호한 출금 단어 (단독으로는 출금 판정, 명확한 입금 문구가 있으면 무시)
+const WEAK_OUTGOING = [/deducted/i];
 
 const AMOUNT_PATTERNS: RegExp[] = [
   // "received PHP 1,000.37" / "received P1,000.37" / "received ₱1,000.37"
@@ -56,8 +67,10 @@ function normalizeMessage(message: string): string {
     .trim();
 }
 
-export function buildMessageHash(message: string): string {
-  const normalized = normalizeMessage(message).toLowerCase();
+export function buildMessageHash(message: string, nowMs: number = Date.now()): string {
+  // 10분 시간 버킷: 다른 시각에 온 동일 문구가 영구 중복으로 막히지 않게 함
+  const bucket = Math.floor(nowMs / 600000);
+  const normalized = `${normalizeMessage(message).toLowerCase()}|${bucket}`;
   const digest = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
   return `HASH_${digest.slice(0, 24)}`;
 }
@@ -73,7 +86,10 @@ export function parseAmountValue(rawAmount: string): number | null {
 
 export function parseGcashMessage(rawMessage: string): ParsedGcashMessage {
   const normalizedMessage = normalizeMessage(rawMessage);
-  const looksOutgoing = OUTGOING_KEYWORDS.some((pattern) => pattern.test(normalizedMessage));
+  const strongIncoming = STRONG_INCOMING.some((pattern) => pattern.test(normalizedMessage));
+  const looksOutgoing =
+    OUTGOING_KEYWORDS.some((pattern) => pattern.test(normalizedMessage)) ||
+    (!strongIncoming && WEAK_OUTGOING.some((pattern) => pattern.test(normalizedMessage)));
   const looksIncoming = INCOMING_KEYWORDS.some((pattern) => pattern.test(normalizedMessage));
   const isIncoming = looksIncoming && !looksOutgoing;
 

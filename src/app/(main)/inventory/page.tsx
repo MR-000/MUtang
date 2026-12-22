@@ -95,7 +95,7 @@ export default function InventoryDashboard() {
       const data = await bffGet<LedgerLog[]>(`/api/bff/inventory-logs?range=${range}&type=sale`);
       setLedgerLogs(data || []);
     } catch (e: any) {
-      toast.error(e.message || '장부 로딩 실패');
+      toast.error(e.message || t('ledger_load_failed'));
     } finally {
       setLedgerLoading(false);
     }
@@ -266,7 +266,7 @@ export default function InventoryDashboard() {
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-xs font-black text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
                     <Calendar className="w-3.5 h-3.5 text-blue-400" />
-                    {t('appearance')}
+                    {t('period_label')}
                   </span>
                   
                   {/* Selector Tabs */}
@@ -318,7 +318,7 @@ export default function InventoryDashboard() {
               {/* Transactions List */}
               <div className="space-y-3">
                 <div className="text-xs font-black text-slate-400 uppercase tracking-widest px-1">
-                  {t('debts')}
+                  {t('sales_history')}
                 </div>
 
                 {ledgerLoading ? (
@@ -328,7 +328,7 @@ export default function InventoryDashboard() {
                 ) : ledgerLogs.length === 0 ? (
                   <div className="text-center py-12 bg-white/5 rounded-3xl space-y-2 border border-white/5">
                     <Package className="w-10 h-10 text-slate-700 mx-auto" />
-                    <div className="text-slate-400 text-xs font-bold">기록된 매출 내역이 없습니다.</div>
+                    <div className="text-slate-400 text-xs font-bold">{t('no_sales_records')}</div>
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -359,7 +359,7 @@ export default function InventoryDashboard() {
                               +₱{totalAmount.toLocaleString()}
                             </div>
                             <div className="text-[9px] text-slate-400 font-medium mt-0.5">
-                              {qty}개 × ₱{log.price.toLocaleString()}
+                              {qty} × ₱{log.price.toLocaleString()}
                             </div>
                           </div>
                         </div>

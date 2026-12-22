@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
 import { serviceClient } from '@/lib/supabase-service';
 import { parseGcashMessage } from '@/lib/gcash-parser';
+import crypto from 'crypto';
+
+// 상수시간 비교 (길이가 달라도 안전)
+function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 
 type WebhookLogStatus = 'success' | 'duplicate' | 'unmatched' | 'parse_failed' | 'error' | 'unauthorized';
 
@@ -33,7 +41,7 @@ function verifyWebhookAuth(req: Request): NextResponse | null {
   if (!expectedKey) {
     return NextResponse.json({ error: 'Webhook not configured' }, { status: 500 });
   }
-  if (apiKey !== expectedKey) {
+  if (!apiKey || !safeEqual(apiKey, expectedKey)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   return null;
@@ -126,14 +134,31 @@ export async function POST(req: Request) {
       );
     }
 
-    const gcashSecret = process.env.GCASH_WEBHOOK_SECRET;
+    const gcashSecret = process.env.GCASH_WEBHOOK_SECRET?.trim();
+    if (!gcashSecret) {
+      console.error('[GCash Webhook] GCASH_WEBHOOK_SECRET is not configured.');
+      await writeWebhookLog({
+        source,
+        package_name: packageName,
+        device_id: deviceId,
+        raw_message: parsed.normalizedMessage,
+        parsed_amount: parsed.amount,
+        parsed_ref_no: parsed.effectiveRefNo,
+        is_hash_ref: parsed.isHashRef,
+        status: 'error',
+        reason: 'GCASH_WEBHOOK_SECRET is not configured',
+      });
+      return NextResponse.json({ status: 'error', error: 'Webhook not configured' }, { status: 500 });
+    }
+
     const { data, error } = await serviceClient.rpc('complete_gcash_deposit', {
       p_received_amount: parsed.amount,
       p_ref_no: parsed.effectiveRefNo,
-      p_secret: gcashSecret || null,
+      p_secret: gcashSecret,
     });
 
     if (error) {
+      console.error('[GCash Webhook] DB RPC error:', error.message);
       await writeWebhookLog({
         source,
         package_name: packageName,
@@ -145,7 +170,7 @@ export async function POST(req: Request) {
         status: 'error',
         reason: error.message,
       });
-      return NextResponse.json({ status: 'error', error: error.message }, { status: 500 });
+      return NextResponse.json({ status: 'error', error: 'Deposit processing error' }, { status: 500 });
     }
 
     const rpcResult = (data ?? {}) as { success?: boolean; error?: string; user_id?: string; credited_amount?: number };

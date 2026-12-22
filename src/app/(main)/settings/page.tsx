@@ -96,14 +96,14 @@ export default function SettingsPage() {
 
     const maxSize = 5 * 1024 * 1024;
     if (file.size > maxSize) {
-      toast.error('파일 크기가 너무 큽니다. 5MB 이하의 이미지를 선택해 주세요.');
+      toast.error(t('qr_file_too_large'));
       e.target.value = '';
       return;
     }
 
     const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
     if (!allowedTypes.includes(file.type)) {
-      toast.error('JPEG, PNG, WebP 형식의 이미지만 업로드 가능합니다.');
+      toast.error(t('qr_invalid_type'));
       e.target.value = '';
       return;
     }
@@ -133,7 +133,7 @@ export default function SettingsPage() {
         toast.success(t('qr_uploaded'));
       }
     } catch (err: any) {
-      toast.error(err.message || 'QR 이미지 압축 및 업로드 중 실패했습니다.');
+      toast.error(err.message || t('qr_upload_compress_failed'));
     } finally {
       setLoading(false);
     }
@@ -167,7 +167,7 @@ export default function SettingsPage() {
     <div className="space-y-6 pb-24">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-bold dark:text-white">{t('settings')}</h1>
-        <Button variant="ghost" size="icon" onClick={() => signOut()}>
+        <Button variant="ghost" size="icon" onClick={() => signOut()} aria-label={t('logout')} className="min-w-[44px] min-h-[44px]">
           <LogOut className="w-5 h-5 text-red-500" />
         </Button>
       </header>
@@ -262,15 +262,21 @@ export default function SettingsPage() {
             </div>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={notifStatus === 'granted'}
+            aria-label={t('due_date_alert')}
             onClick={handleToggleNotifications}
             disabled={notifLoading || notifStatus === 'denied'}
-            className={`relative w-14 h-7 rounded-full transition-all duration-300 ${
-              notifStatus === 'granted' ? 'bg-green-500' : 'bg-slate-300 dark:bg-slate-600'
-            } ${notifLoading ? 'opacity-50' : ''}`}
+            className="min-w-[56px] min-h-[44px] flex items-center justify-end disabled:opacity-50"
           >
-            <span className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-all duration-300 ${
-              notifStatus === 'granted' ? 'left-7' : 'left-0.5'
-            }`} />
+            <span className={`relative w-14 h-7 rounded-full transition-all duration-300 ${
+              notifStatus === 'granted' ? 'bg-green-500' : 'bg-slate-300 dark:bg-slate-600'
+            } ${notifLoading ? 'opacity-50' : ''}`}>
+              <span className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-all duration-300 ${
+                notifStatus === 'granted' ? 'left-7' : 'left-0.5'
+              }`} />
+            </span>
           </button>
         </div>
         {notifStatus === 'denied' && (
@@ -289,8 +295,8 @@ export default function SettingsPage() {
               <MessageSquare className="w-5 h-5" />
             </div>
             <div>
-              <p className="font-bold text-slate-900 dark:text-white text-sm">문의하기</p>
-              <p className="text-xs text-slate-500">관리자에게 메시지 보내기</p>
+              <p className="font-bold text-slate-900 dark:text-white text-sm">{t('contact_support')}</p>
+              <p className="text-xs text-slate-500">{t('contact_support_desc')}</p>
             </div>
           </div>
           <ChevronRight className="w-5 h-5 text-slate-400" />
@@ -321,16 +327,18 @@ export default function SettingsPage() {
               {theme === 'dark' ? <Moon className="w-3 h-3 mr-1" /> : <Sun className="w-3 h-3 mr-1" />} 
               {t('appearance')}
             </label>
-            <div className="flex bg-slate-50 dark:bg-slate-800 rounded-lg p-1">
+            <div className="flex bg-slate-50 dark:bg-slate-800 rounded-lg p-1 gap-1">
               <button 
+                type="button"
                 onClick={() => setTheme('light')}
-                className={`flex-1 py-1 text-xs rounded-md transition-all ${theme === 'light' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-500'}`}
+                className={`flex-1 min-h-[44px] py-2 text-xs font-bold rounded-md transition-all ${theme === 'light' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-500'}`}
               >
                 {t('light')}
               </button>
               <button 
+                type="button"
                 onClick={() => setTheme('dark')}
-                className={`flex-1 py-1 text-xs rounded-md transition-all ${theme === 'dark' ? 'bg-slate-700 shadow-sm text-blue-400' : 'text-slate-500'}`}
+                className={`flex-1 min-h-[44px] py-2 text-xs font-bold rounded-md transition-all ${theme === 'dark' ? 'bg-slate-700 shadow-sm text-blue-400' : 'text-slate-500'}`}
               >
                 {t('dark')}
               </button>
@@ -392,7 +400,7 @@ export default function SettingsPage() {
           </div>
 
           <div className="space-y-2">
-            <label className="text-sm font-medium dark:text-slate-300">GCash Phone Number</label>
+            <label className="text-sm font-medium dark:text-slate-300">{t('gcash_phone_label')}</label>
             <div className="relative">
               <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
               <Input 
@@ -405,7 +413,7 @@ export default function SettingsPage() {
           </div>
 
           <div className="space-y-2">
-            <label className="text-sm font-medium dark:text-slate-300">Solana Wallet Address (for Coin Repayment)</label>
+            <label className="text-sm font-medium dark:text-slate-300">{t('solana_wallet_repay_label')}</label>
             <div className="relative">
               <Wallet className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
               <Input 
@@ -451,15 +459,16 @@ export default function SettingsPage() {
               <LogOut className="w-5 h-5" />
             </div>
             <div>
-              <p className="font-bold text-slate-900 dark:text-white text-sm">로그아웃</p>
-              <p className="text-xs text-slate-500">현재 계정에서 로그아웃합니다</p>
+              <p className="font-bold text-slate-900 dark:text-white text-sm">{t('logout')}</p>
+              <p className="text-xs text-slate-500">{t('logout_desc')}</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={() => signOut()}
-            className="px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 text-white text-xs font-bold transition-all active:scale-95"
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 text-white text-xs font-bold transition-all active:scale-95"
           >
-            로그아웃
+            {t('logout')}
           </button>
         </div>
       </Card>

@@ -1,83 +1,75 @@
-export async function getPhpExchangeRate(token: 'usdt' | 'usdc'): Promise<number> {
-  const apiKey = process.env.COINGECKO_API_KEY;
-  const tokenId = token === 'usdt' ? 'tether' : 'usd-coin';
-  
-  const fallbackRates = {
-    'tether': 58.20,
-    'usd-coin': 58.15
-  };
+import 'server-only';
 
-  // 1. 브라우저 환경에서 로컬 스토리지 캐시 검사
-  if (typeof window !== 'undefined') {
-    try {
-      const cacheKey = `utang_exchange_rate_${tokenId}`;
-      const cached = localStorage.getItem(cacheKey);
-      if (cached) {
-        const { rate, expiresAt } = JSON.parse(cached);
-        if (expiresAt && Date.now() < expiresAt && typeof rate === 'number') {
-          console.log(`[Exchange Cache Hit] ${token.toUpperCase()} to PHP cached rate: ${rate}`);
-          return rate;
-        }
-      }
-    } catch (cacheError) {
-      console.warn('[Exchange Cache Read Error] Failed to read from localStorage:', cacheError);
-    }
+// 서버 전용 환율 모듈 (브라우저에서 import 하면 빌드 에러가 납니다).
+// 서버 메모리에 환율을 캐시하며, 조회 장애가 1시간 이상 이어지면
+// 고정 폴백 값을 쓰지 않고 예외를 던집니다. (충전 신청 라우트에서 503 으로 처리)
+
+export type RateToken = 'usdt' | 'usdc';
+
+export class ExchangeRateUnavailableError extends Error {
+  constructor(message = 'Exchange rate is currently unavailable') {
+    super(message);
+    this.name = 'ExchangeRateUnavailableError';
   }
+}
 
-  if (!apiKey) {
-    console.warn('[Exchange] COINGECKO_API_KEY is not defined. Using fallback rate.');
-    return fallbackRates[tokenId];
+interface CachedRate {
+  rate: number;
+  fetchedAt: number;
+}
+
+const FRESH_TTL_MS = 5 * 60 * 1000; // 5분간은 캐시 그대로 사용
+const STALE_LIMIT_MS = 60 * 60 * 1000; // 1시간 넘은 오래된 값은 사용 금지
+
+const cache = new Map<string, CachedRate>();
+
+const TOKEN_IDS: Record<RateToken, string> = {
+  usdt: 'tether',
+  usdc: 'usd-coin',
+};
+
+export async function getPhpExchangeRate(token: RateToken): Promise<number> {
+  const tokenId = TOKEN_IDS[token];
+  const now = Date.now();
+  const cached = cache.get(tokenId);
+
+  if (cached && now - cached.fetchedAt < FRESH_TTL_MS) {
+    return cached.rate;
   }
 
   try {
-    const url = `https://demo-api.coingecko.com/api/v3/simple/price?ids=tether,usd-coin&vs_currencies=php`;
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'x-cg-demo-api-key': apiKey,
-        'Accept': 'application/json'
-      },
-      next: { revalidate: 300 }
-    });
+    const apiKey = process.env.COINGECKO_API_KEY;
+    const host = apiKey ? 'https://demo-api.coingecko.com' : 'https://api.coingecko.com';
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (apiKey) headers['x-cg-demo-api-key'] = apiKey;
 
+    const response = await fetch(`${host}/api/v3/simple/price?ids=tether,usd-coin&vs_currencies=php`, {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
     if (!response.ok) {
       throw new Error(`CoinGecko HTTP error: ${response.status}`);
     }
 
     const data = await response.json();
-    const rate = data[tokenId]?.php;
-
-    if (rate && !isNaN(rate) && rate > 0) {
-      console.log(`[Exchange] Fetched real-time ${token.toUpperCase()} to PHP rate: ${rate}`);
-      
-      // 2. 브라우저 환경에서 5분 캐시 기록 (300,000 밀리초)
-      if (typeof window !== 'undefined') {
-        try {
-          const cacheKey = `utang_exchange_rate_${tokenId}`;
-          const cacheValue = JSON.stringify({
-            rate,
-            expiresAt: Date.now() + 5 * 60 * 1000
-          });
-          localStorage.setItem(cacheKey, cacheValue);
-        } catch (cacheSaveError) {
-          console.warn('[Exchange Cache Save Error] Failed to save to localStorage:', cacheSaveError);
-        }
+    let found = false;
+    for (const t of Object.keys(TOKEN_IDS) as RateToken[]) {
+      const rate = Number(data?.[TOKEN_IDS[t]]?.php);
+      if (Number.isFinite(rate) && rate > 0) {
+        cache.set(TOKEN_IDS[t], { rate, fetchedAt: now });
+        if (t === token) found = true;
       }
-
-      return rate;
     }
-    
-    throw new Error('Invalid rate response format');
+    if (!found) throw new Error('Invalid rate response format');
+    return cache.get(tokenId)!.rate;
   } catch (error) {
-    console.error(`[Exchange] CoinGecko fetch failed. Using fallback rate for ${token.toUpperCase()}:`, error);
-    return fallbackRates[tokenId];
+    console.error(`[Exchange] CoinGecko fetch failed for ${token.toUpperCase()}:`, error);
+    // 장애 중에도 1시간 이내의 마지막 정상 값은 허용
+    if (cached && now - cached.fetchedAt < STALE_LIMIT_MS) {
+      return cached.rate;
+    }
+    throw new ExchangeRateUnavailableError();
   }
 }
-
-export async function convertTokenToCredit(amount: number, token: 'usdt' | 'usdc'): Promise<number> {
-  const phpRate = await getPhpExchangeRate(token);
-  const phpAmount = amount * phpRate;
-  const credit = phpAmount / 10;
-  return Number(credit.toFixed(4));
-}
-

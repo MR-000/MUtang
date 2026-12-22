@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ToolsRoot = "D:\android-build-tools"
@@ -77,6 +77,12 @@ if (Test-Path $AlignedApk) {
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
 Write-Host "[6/6] Signing APK and saving to DOC folder..."
+# 키스토어 비밀번호는 보안상 환경변수에서만 읽음
+if ([string]::IsNullOrWhiteSpace($env:MUTANG_KEYSTORE_PASS)) {
+    Write-Error "환경변수 MUTANG_KEYSTORE_PASS 가 설정되지 않았습니다. 빌드 전에 `$env:MUTANG_KEYSTORE_PASS = '비밀번호' 로 설정한 뒤 다시 실행하세요."
+    exit 1
+}
+
 if (-not (Test-Path $Keystore)) {
     & $Keytool -genkeypair -v `
         -keystore $Keystore `
@@ -85,8 +91,8 @@ if (-not (Test-Path $Keystore)) {
         -keyalg RSA `
         -keysize 2048 `
         -validity 10000 `
-        -storepass mutang123 `
-        -keypass mutang123 `
+        -storepass:env MUTANG_KEYSTORE_PASS `
+        -keypass:env MUTANG_KEYSTORE_PASS `
         -dname "CN=MUtang, OU=Payment, O=MUtang, L=Manila, S=NCR, C=PH"
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
@@ -94,8 +100,8 @@ if (-not (Test-Path $Keystore)) {
 & $ApkSigner sign `
     --ks $Keystore `
     --ks-key-alias mutang `
-    --ks-pass pass:mutang123 `
-    --key-pass pass:mutang123 `
+    --ks-pass env:MUTANG_KEYSTORE_PASS `
+    --key-pass env:MUTANG_KEYSTORE_PASS `
     --out $OutputApk `
     $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }

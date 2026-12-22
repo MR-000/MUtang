@@ -140,21 +140,22 @@ export default function MainLayout({
             <div className="flex items-center gap-2 shrink-0">
               <button 
                 onClick={handleDismissInstall}
-                className="p-2 text-white/70 hover:text-white transition"
+                aria-label={t('close')}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
               {isIOSAndSafari ? (
                 <button 
                   onClick={() => setIsSafariGuideOpen(true)}
-                  className="px-3 py-1.5 bg-white text-blue-600 font-black text-[10px] rounded-lg shadow-md hover:bg-slate-50 active:scale-95 transition-all"
+                  className="min-h-[44px] px-4 py-2 bg-white text-blue-600 font-black text-xs rounded-xl shadow-md hover:bg-slate-50 active:scale-95 transition-all"
                 >
                   {t('confirm')}
                 </button>
               ) : (
                 <button 
                   onClick={handleInstallClick}
-                  className="px-3.5 py-2 bg-white text-blue-600 font-black text-[11px] rounded-xl shadow-md hover:bg-slate-50 active:scale-95 transition-all"
+                  className="min-h-[44px] px-4 py-2 bg-white text-blue-600 font-black text-xs rounded-xl shadow-md hover:bg-slate-50 active:scale-95 transition-all"
                 >
                   {t('pwa_install_banner_btn')}
                 </button>

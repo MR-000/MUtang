@@ -14,72 +14,50 @@ export type Database = {
   }
   public: {
     Tables: {
-      agreement_records: {
+      credit_logs: {
         Row: {
           amount: number
-          borrower_confirmed: boolean | null
-          borrower_id: string
+          balance_after: number
           created_at: string | null
-          due_date: string
+          description: string | null
+          description_en: string | null
+          description_ko: string | null
           id: string
-          lender_confirmed: boolean | null
-          lender_id: string
-          match_id: string | null
-          payment_proof_url: string | null
-          repay_amount: number
-          status: string | null
-          updated_at: string | null
+          reference_id: string | null
+          type: string
+          user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
-          borrower_confirmed?: boolean | null
-          borrower_id: string
+          balance_after: number
           created_at?: string | null
-          due_date: string
+          description?: string | null
+          description_en?: string | null
+          description_ko?: string | null
           id?: string
-          lender_confirmed?: boolean | null
-          lender_id: string
-          match_id?: string | null
-          payment_proof_url?: string | null
-          repay_amount: number
-          status?: string | null
-          updated_at?: string | null
+          reference_id?: string | null
+          type: string
+          user_id: string
         }
         Update: {
           amount?: number
-          borrower_confirmed?: boolean | null
-          borrower_id?: string
+          balance_after?: number
           created_at?: string | null
-          due_date?: string
+          description?: string | null
+          description_en?: string | null
+          description_ko?: string | null
           id?: string
-          lender_confirmed?: boolean | null
-          lender_id?: string
-          match_id?: string | null
-          payment_proof_url?: string | null
-          repay_amount?: number
-          status?: string | null
-          updated_at?: string | null
+          reference_id?: string | null
+          type?: string
+          user_id?: string
         }
         Relationships: [
           {
-            foreignKeyName: "agreement_records_borrower_id_fkey"
-            columns: ["borrower_id"]
+            foreignKeyName: "credit_logs_user_id_fkey"
+            columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "profiles"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "agreement_records_lender_id_fkey"
-            columns: ["lender_id"]
-            isOneToOne: false
-            referencedRelation: "profiles"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "agreement_records_match_id_fkey"
-            columns: ["match_id"]
-            isOneToOne: false
-            referencedRelation: "matches"
             referencedColumns: ["id"]
           },
         ]
@@ -89,64 +67,71 @@ export type Database = {
           created_at: string | null
           id: string
           name: string
-          notes: string | null
           phone: string | null
-          trust_score: number | null
+          total_debt: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
           name: string
-          notes?: string | null
           phone?: string | null
-          trust_score?: number | null
+          total_debt?: number | null
           user_id?: string | null
         }
         Update: {
           created_at?: string | null
           id?: string
           name?: string
-          notes?: string | null
           phone?: string | null
-          trust_score?: number | null
+          total_debt?: number | null
           user_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "customers_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       debts: {
         Row: {
           amount: number
           created_at: string | null
-          customer_id: string | null
+          customer_id: string
           description: string | null
           due_date: string | null
           id: string
-          payment_link: string | null
+          signature_data: string | null
           status: string | null
-          user_id: string | null
+          user_id: string
         }
+        ComputedFields: never
         Insert: {
-          amount: number
+          amount?: number
           created_at?: string | null
-          customer_id?: string | null
+          customer_id: string
           description?: string | null
           due_date?: string | null
           id?: string
-          payment_link?: string | null
+          signature_data?: string | null
           status?: string | null
-          user_id?: string | null
+          user_id: string
         }
         Update: {
           amount?: number
           created_at?: string | null
-          customer_id?: string | null
+          customer_id?: string
           description?: string | null
           due_date?: string | null
           id?: string
-          payment_link?: string | null
+          signature_data?: string | null
           status?: string | null
-          user_id?: string | null
+          user_id?: string
         }
         Relationships: [
           {
@@ -154,6 +139,55 @@ export type Database = {
             columns: ["customer_id"]
             isOneToOne: false
             referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      deposit_ledger: {
+        Row: {
+          created_at: string
+          credited: number
+          id: string
+          method: string
+          paid_amount: number
+          ref_no: string
+          request_id: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          credited: number
+          id?: string
+          method: string
+          paid_amount: number
+          ref_no: string
+          request_id?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          credited?: number
+          id?: string
+          method?: string
+          paid_amount?: number
+          ref_no?: string
+          request_id?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "deposit_ledger_request_id_fkey"
+            columns: ["request_id"]
+            isOneToOne: false
+            referencedRelation: "deposit_requests"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "deposit_ledger_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
             referencedColumns: ["id"]
           },
         ]
@@ -166,10 +200,13 @@ export type Database = {
           from_wallet: string | null
           id: string
           method: string
+          proof_image_url: string | null
+          reference_no: string | null
           status: string | null
           unique_amount: number
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           amount: number
           created_at?: string | null
@@ -177,6 +214,8 @@ export type Database = {
           from_wallet?: string | null
           id?: string
           method: string
+          proof_image_url?: string | null
+          reference_no?: string | null
           status?: string | null
           unique_amount: number
           user_id?: string | null
@@ -188,9 +227,102 @@ export type Database = {
           from_wallet?: string | null
           id?: string
           method?: string
+          proof_image_url?: string | null
+          reference_no?: string | null
           status?: string | null
           unique_amount?: number
           user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "deposit_requests_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      gcash_device_heartbeats: {
+        Row: {
+          app_version: string | null
+          battery_level: number | null
+          created_at: string
+          device_id: string
+          device_name: string | null
+          is_charging: boolean | null
+          last_seen_at: string
+          listener_enabled: boolean | null
+          pending_queue_count: number
+        }
+        ComputedFields: never
+        Insert: {
+          app_version?: string | null
+          battery_level?: number | null
+          created_at?: string
+          device_id: string
+          device_name?: string | null
+          is_charging?: boolean | null
+          last_seen_at?: string
+          listener_enabled?: boolean | null
+          pending_queue_count?: number
+        }
+        Update: {
+          app_version?: string | null
+          battery_level?: number | null
+          created_at?: string
+          device_id?: string
+          device_name?: string | null
+          is_charging?: boolean | null
+          last_seen_at?: string
+          listener_enabled?: boolean | null
+          pending_queue_count?: number
+        }
+        Relationships: []
+      }
+      gcash_webhook_logs: {
+        Row: {
+          created_at: string
+          device_id: string | null
+          id: string
+          is_hash_ref: boolean
+          matched_request_id: string | null
+          package_name: string | null
+          parsed_amount: number | null
+          parsed_ref_no: string | null
+          raw_message: string
+          reason: string | null
+          source: string
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          device_id?: string | null
+          id?: string
+          is_hash_ref?: boolean
+          matched_request_id?: string | null
+          package_name?: string | null
+          parsed_amount?: number | null
+          parsed_ref_no?: string | null
+          raw_message: string
+          reason?: string | null
+          source?: string
+          status: string
+        }
+        Update: {
+          created_at?: string
+          device_id?: string | null
+          id?: string
+          is_hash_ref?: boolean
+          matched_request_id?: string | null
+          package_name?: string | null
+          parsed_amount?: number | null
+          parsed_ref_no?: string | null
+          raw_message?: string
+          reason?: string | null
+          source?: string
+          status?: string
         }
         Relationships: []
       }
@@ -199,30 +331,39 @@ export type Database = {
           created_at: string | null
           id: string
           name: string
-          price: number
-          sku: string
+          price: number | null
+          sku: string | null
           stock: number | null
-          user_id: string
+          user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
           name: string
-          price: number
-          sku: string
+          price?: number | null
+          sku?: string | null
           stock?: number | null
-          user_id: string
+          user_id?: string | null
         }
         Update: {
           created_at?: string | null
           id?: string
           name?: string
-          price?: number
-          sku?: string
+          price?: number | null
+          sku?: string | null
           stock?: number | null
-          user_id?: string
+          user_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "inventory_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       inventory_logs: {
         Row: {
@@ -232,16 +373,17 @@ export type Database = {
           price: number
           quantity_change: number
           type: string
-          user_id: string
+          user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           barcode: string
           created_at?: string | null
           id?: string
-          price: number
+          price?: number
           quantity_change: number
           type: string
-          user_id: string
+          user_id?: string | null
         }
         Update: {
           barcode?: string
@@ -250,85 +392,171 @@ export type Database = {
           price?: number
           quantity_change?: number
           type?: string
-          user_id?: string
+          user_id?: string | null
         }
         Relationships: []
       }
-      loan_offers: {
+      ledgers: {
         Row: {
-          amount_offer: number
+          amount: number
           created_at: string | null
-          duration_days: number
+          customer_id: string | null
+          description: string | null
+          due_date: string | null
           id: string
-          lender_id: string
-          repay_amount: number
-          status: string | null
+          type: string
+          user_id: string | null
         }
+        ComputedFields: never
         Insert: {
-          amount_offer: number
+          amount: number
           created_at?: string | null
-          duration_days: number
+          customer_id?: string | null
+          description?: string | null
+          due_date?: string | null
           id?: string
-          lender_id: string
-          repay_amount: number
-          status?: string | null
+          type: string
+          user_id?: string | null
         }
         Update: {
-          amount_offer?: number
+          amount?: number
           created_at?: string | null
-          duration_days?: number
+          customer_id?: string | null
+          description?: string | null
+          due_date?: string | null
           id?: string
-          lender_id?: string
-          repay_amount?: number
-          status?: string | null
+          type?: string
+          user_id?: string | null
         }
         Relationships: [
           {
-            foreignKeyName: "loan_offers_lender_id_fkey"
-            columns: ["lender_id"]
+            foreignKeyName: "ledgers_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ledgers_user_id_fkey"
+            columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "profiles"
             referencedColumns: ["id"]
           },
         ]
       }
-      loan_requests: {
+      loan_documents: {
         Row: {
-          amount: number
-          borrower_id: string
-          created_at: string | null
-          duration_days: number
+          created_at: string
+          doc_type: string
+          file_name: string | null
+          file_path: string
+          file_size: number | null
           id: string
-          purpose: string | null
-          repay_amount: number
-          status: string | null
+          loan_id: string
+          mime_type: string | null
+          review_note: string | null
+          reviewed_at: string | null
+          reviewed_by: string | null
+          status: string
+          uploader_id: string
         }
+        ComputedFields: never
         Insert: {
-          amount: number
-          borrower_id: string
-          created_at?: string | null
-          duration_days: number
+          created_at?: string
+          doc_type: string
+          file_name?: string | null
+          file_path: string
+          file_size?: number | null
           id?: string
-          purpose?: string | null
-          repay_amount: number
-          status?: string | null
+          loan_id: string
+          mime_type?: string | null
+          review_note?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          status?: string
+          uploader_id: string
         }
         Update: {
-          amount?: number
-          borrower_id?: string
-          created_at?: string | null
-          duration_days?: number
+          created_at?: string
+          doc_type?: string
+          file_name?: string | null
+          file_path?: string
+          file_size?: number | null
           id?: string
-          purpose?: string | null
-          repay_amount?: number
-          status?: string | null
+          loan_id?: string
+          mime_type?: string | null
+          review_note?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          status?: string
+          uploader_id?: string
         }
         Relationships: [
           {
-            foreignKeyName: "loan_requests_borrower_id_fkey"
-            columns: ["borrower_id"]
+            foreignKeyName: "loan_documents_loan_id_fkey"
+            columns: ["loan_id"]
+            isOneToOne: false
+            referencedRelation: "loans"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "loan_documents_reviewed_by_fkey"
+            columns: ["reviewed_by"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "loan_documents_uploader_id_fkey"
+            columns: ["uploader_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      loan_payments: {
+        Row: {
+          amount: number
+          created_at: string | null
+          gateway_response: Json | null
+          id: string
+          loan_id: string
+          method: string
+          payer_id: string | null
+          reference_no: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: number
+          created_at?: string | null
+          gateway_response?: Json | null
+          id?: string
+          loan_id: string
+          method?: string
+          payer_id?: string | null
+          reference_no?: string | null
+          status?: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string | null
+          gateway_response?: Json | null
+          id?: string
+          loan_id?: string
+          method?: string
+          payer_id?: string | null
+          reference_no?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "loan_payments_loan_id_fkey"
+            columns: ["loan_id"]
+            isOneToOne: false
+            referencedRelation: "loans"
             referencedColumns: ["id"]
           },
         ]
@@ -336,47 +564,105 @@ export type Database = {
       loans: {
         Row: {
           amount: number
-          borrower_id: string
+          borrower_id: string | null
+          collection_terms: string | null
           created_at: string | null
+          default_terms: string | null
           description: string | null
           due_date: string | null
+          fee_credit: number
+          fee_refunded: boolean
           id: string
-          lender_id: string
-          photo_evidence: Json | null
-          repay_amount: number | null
+          installment_amount: number | null
+          installment_count: number
+          interest_rate: number | null
+          late_fee: number
+          lender_id: string | null
+          net_proceeds: number | null
+          paid_at: string | null
+          payment_method: string | null
+          payment_reference: string | null
+          penalty_interest_rate: number
+          prepayment_terms: string | null
+          principal_amount: number | null
+          processing_fee: number
+          repay_amount: number
+          repayment_schedule: Json | null
+          required_documents: NonNullable<Json>
           signature_data: string | null
           status: string | null
-          updated_at: string | null
+          term_days: number | null
+          terms_accepted_at: string | null
+          total_interest: number | null
           verification_evidence: Json | null
         }
+        ComputedFields: never
         Insert: {
           amount: number
-          borrower_id: string
+          borrower_id?: string | null
+          collection_terms?: string | null
           created_at?: string | null
+          default_terms?: string | null
           description?: string | null
           due_date?: string | null
+          fee_credit?: number
+          fee_refunded?: boolean
           id?: string
-          lender_id: string
-          photo_evidence?: Json | null
-          repay_amount?: number | null
+          installment_amount?: number | null
+          installment_count?: number
+          interest_rate?: number | null
+          late_fee?: number
+          lender_id?: string | null
+          net_proceeds?: number | null
+          paid_at?: string | null
+          payment_method?: string | null
+          payment_reference?: string | null
+          penalty_interest_rate?: number
+          prepayment_terms?: string | null
+          principal_amount?: number | null
+          processing_fee?: number
+          repay_amount: number
+          repayment_schedule?: Json | null
+          required_documents?: NonNullable<Json>
           signature_data?: string | null
           status?: string | null
-          updated_at?: string | null
+          term_days?: number | null
+          terms_accepted_at?: string | null
+          total_interest?: number | null
           verification_evidence?: Json | null
         }
         Update: {
           amount?: number
-          borrower_id?: string
+          borrower_id?: string | null
+          collection_terms?: string | null
           created_at?: string | null
+          default_terms?: string | null
           description?: string | null
           due_date?: string | null
+          fee_credit?: number
+          fee_refunded?: boolean
           id?: string
-          lender_id?: string
-          photo_evidence?: Json | null
-          repay_amount?: number | null
+          installment_amount?: number | null
+          installment_count?: number
+          interest_rate?: number | null
+          late_fee?: number
+          lender_id?: string | null
+          net_proceeds?: number | null
+          paid_at?: string | null
+          payment_method?: string | null
+          payment_reference?: string | null
+          penalty_interest_rate?: number
+          prepayment_terms?: string | null
+          principal_amount?: number | null
+          processing_fee?: number
+          repay_amount?: number
+          repayment_schedule?: Json | null
+          required_documents?: NonNullable<Json>
           signature_data?: string | null
           status?: string | null
-          updated_at?: string | null
+          term_days?: number | null
+          terms_accepted_at?: string | null
+          total_interest?: number | null
           verification_evidence?: Json | null
         }
         Relationships: [
@@ -396,110 +682,73 @@ export type Database = {
           },
         ]
       }
-      matches: {
-        Row: {
-          borrower_id: string
-          created_at: string | null
-          id: string
-          is_identity_unlocked: boolean | null
-          lender_id: string
-          match_status: string | null
-          offer_id: string | null
-          request_id: string | null
-          unlock_fee_paid: boolean | null
-        }
-        Insert: {
-          borrower_id: string
-          created_at?: string | null
-          id?: string
-          is_identity_unlocked?: boolean | null
-          lender_id: string
-          match_status?: string | null
-          offer_id?: string | null
-          request_id?: string | null
-          unlock_fee_paid?: boolean | null
-        }
-        Update: {
-          borrower_id?: string
-          created_at?: string | null
-          id?: string
-          is_identity_unlocked?: boolean | null
-          lender_id?: string
-          match_status?: string | null
-          offer_id?: string | null
-          request_id?: string | null
-          unlock_fee_paid?: boolean | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "matches_borrower_id_fkey"
-            columns: ["borrower_id"]
-            isOneToOne: false
-            referencedRelation: "profiles"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "matches_lender_id_fkey"
-            columns: ["lender_id"]
-            isOneToOne: false
-            referencedRelation: "profiles"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "matches_offer_id_fkey"
-            columns: ["offer_id"]
-            isOneToOne: false
-            referencedRelation: "loan_offers"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "matches_request_id_fkey"
-            columns: ["request_id"]
-            isOneToOne: false
-            referencedRelation: "loan_requests"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       matching_requests: {
         Row: {
           amount: number
           borrower_id: string | null
+          collection_terms: string | null
           created_at: string | null
+          default_terms: string | null
           description: string | null
           due_date: string | null
           id: string
-          interest_rate: number
+          installment_count: number
+          interest_rate: number | null
+          late_fee: number
           lender_id: string | null
           overdue_policy: string | null
+          penalty_interest_rate: number
+          prepayment_terms: string | null
+          processing_fee: number
+          required_documents: NonNullable<Json>
           status: string | null
-          type: string
+          term_days: number | null
+          type: string | null
         }
+        ComputedFields: never
         Insert: {
           amount: number
           borrower_id?: string | null
+          collection_terms?: string | null
           created_at?: string | null
+          default_terms?: string | null
           description?: string | null
           due_date?: string | null
           id?: string
-          interest_rate: number
+          installment_count?: number
+          interest_rate?: number | null
+          late_fee?: number
           lender_id?: string | null
           overdue_policy?: string | null
+          penalty_interest_rate?: number
+          prepayment_terms?: string | null
+          processing_fee?: number
+          required_documents?: NonNullable<Json>
           status?: string | null
-          type: string
+          term_days?: number | null
+          type?: string | null
         }
         Update: {
           amount?: number
           borrower_id?: string | null
+          collection_terms?: string | null
           created_at?: string | null
+          default_terms?: string | null
           description?: string | null
           due_date?: string | null
           id?: string
-          interest_rate?: number
+          installment_count?: number
+          interest_rate?: number | null
+          late_fee?: number
           lender_id?: string | null
           overdue_policy?: string | null
+          penalty_interest_rate?: number
+          prepayment_terms?: string | null
+          processing_fee?: number
+          required_documents?: NonNullable<Json>
           status?: string | null
-          type?: string
+          term_days?: number | null
+          type?: string | null
         }
         Relationships: [
           {
@@ -526,8 +775,9 @@ export type Database = {
           message: string
           title: string
           type: string | null
-          user_id: string
+          user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -535,7 +785,7 @@ export type Database = {
           message: string
           title: string
           type?: string | null
-          user_id: string
+          user_id?: string | null
         }
         Update: {
           created_at?: string | null
@@ -544,51 +794,64 @@ export type Database = {
           message?: string
           title?: string
           type?: string | null
-          user_id?: string
+          user_id?: string | null
         }
         Relationships: []
       }
       payment_proofs: {
         Row: {
+          ai_verification: Json | null
           amount_claimed: number
           auto_confirm_deadline: string
+          confirmed_at: string | null
+          confirmed_by: string | null
           created_at: string | null
-          deposited_at: string
-          gcash_reference: string
+          deposited_at: string | null
+          gcash_reference: string | null
           id: string
-          loan_id: string
-          payment_method: string
+          loan_id: string | null
+          payment_method: string | null
           screenshot_url: string
-          status: string | null
-          submitter_id: string | null
+          status: string
+          submitted_at: string
+          submitter_id: string
           wallet_address: string | null
         }
+        ComputedFields: never
         Insert: {
-          amount_claimed: number
-          auto_confirm_deadline: string
+          ai_verification?: Json | null
+          amount_claimed?: number
+          auto_confirm_deadline?: string
+          confirmed_at?: string | null
+          confirmed_by?: string | null
           created_at?: string | null
-          deposited_at: string
-          gcash_reference: string
+          deposited_at?: string | null
+          gcash_reference?: string | null
           id?: string
-          loan_id: string
-          payment_method: string
+          loan_id?: string | null
+          payment_method?: string | null
           screenshot_url: string
-          status?: string | null
-          submitter_id?: string | null
+          status?: string
+          submitted_at?: string
+          submitter_id: string
           wallet_address?: string | null
         }
         Update: {
+          ai_verification?: Json | null
           amount_claimed?: number
           auto_confirm_deadline?: string
+          confirmed_at?: string | null
+          confirmed_by?: string | null
           created_at?: string | null
-          deposited_at?: string
-          gcash_reference?: string
+          deposited_at?: string | null
+          gcash_reference?: string | null
           id?: string
-          loan_id?: string
-          payment_method?: string
+          loan_id?: string | null
+          payment_method?: string | null
           screenshot_url?: string
-          status?: string | null
-          submitter_id?: string | null
+          status?: string
+          submitted_at?: string
+          submitter_id?: string
           wallet_address?: string | null
         }
         Relationships: [
@@ -604,30 +867,34 @@ export type Database = {
       payments: {
         Row: {
           amount: number
-          debt_id: string | null
+          created_at: string | null
+          debt_id: string
           id: string
           method: string | null
           paid_at: string | null
           reference_no: string | null
-          user_id: string | null
+          user_id: string
         }
+        ComputedFields: never
         Insert: {
-          amount: number
-          debt_id?: string | null
+          amount?: number
+          created_at?: string | null
+          debt_id: string
           id?: string
           method?: string | null
           paid_at?: string | null
           reference_no?: string | null
-          user_id?: string | null
+          user_id: string
         }
         Update: {
           amount?: number
-          debt_id?: string | null
+          created_at?: string | null
+          debt_id?: string
           id?: string
           method?: string | null
           paid_at?: string | null
           reference_no?: string | null
-          user_id?: string | null
+          user_id?: string
         }
         Relationships: [
           {
@@ -641,77 +908,75 @@ export type Database = {
       }
       profiles: {
         Row: {
-          address_barangay: string | null
-          address_city: string | null
-          address_province: string | null
           credit: number | null
+          email: string | null
           full_name: string | null
+          gcash_number: string | null
+          gcash_qr_url: string | null
           id: string
           id_back_url: string | null
           id_back_url_2: string | null
-          id_expiry: string | null
+          id_expiry_date: string | null
           id_front_url: string | null
           id_front_url_2: string | null
           id_number: string | null
-          id_type: string | null
           is_admin: boolean | null
-          is_id_verified: boolean | null
-          is_phone_verified: boolean | null
-          phone_number: string | null
+          is_verified: boolean | null
+          phone: string | null
+          rejected_reason: string | null
           selfie_url: string | null
           solana_wallet: string | null
-          tier: Database["public"]["Enums"]["user_tier"] | null
           trust_score: number | null
+          trust_tier: Database["public"]["Enums"]["user_tier"] | null
           updated_at: string | null
           verification_status: string | null
         }
+        ComputedFields: never
         Insert: {
-          address_barangay?: string | null
-          address_city?: string | null
-          address_province?: string | null
           credit?: number | null
+          email?: string | null
           full_name?: string | null
+          gcash_number?: string | null
+          gcash_qr_url?: string | null
           id: string
           id_back_url?: string | null
           id_back_url_2?: string | null
-          id_expiry?: string | null
+          id_expiry_date?: string | null
           id_front_url?: string | null
           id_front_url_2?: string | null
           id_number?: string | null
-          id_type?: string | null
           is_admin?: boolean | null
-          is_id_verified?: boolean | null
-          is_phone_verified?: boolean | null
-          phone_number?: string | null
+          is_verified?: boolean | null
+          phone?: string | null
+          rejected_reason?: string | null
           selfie_url?: string | null
           solana_wallet?: string | null
-          tier?: Database["public"]["Enums"]["user_tier"] | null
           trust_score?: number | null
+          trust_tier?: Database["public"]["Enums"]["user_tier"] | null
           updated_at?: string | null
           verification_status?: string | null
         }
         Update: {
-          address_barangay?: string | null
-          address_city?: string | null
-          address_province?: string | null
           credit?: number | null
+          email?: string | null
           full_name?: string | null
+          gcash_number?: string | null
+          gcash_qr_url?: string | null
           id?: string
           id_back_url?: string | null
           id_back_url_2?: string | null
-          id_expiry?: string | null
+          id_expiry_date?: string | null
           id_front_url?: string | null
           id_front_url_2?: string | null
           id_number?: string | null
-          id_type?: string | null
           is_admin?: boolean | null
-          is_id_verified?: boolean | null
-          is_phone_verified?: boolean | null
-          phone_number?: string | null
+          is_verified?: boolean | null
+          phone?: string | null
+          rejected_reason?: string | null
           selfie_url?: string | null
           solana_wallet?: string | null
-          tier?: Database["public"]["Enums"]["user_tier"] | null
           trust_score?: number | null
+          trust_tier?: Database["public"]["Enums"]["user_tier"] | null
           updated_at?: string | null
           verification_status?: string | null
         }
@@ -721,46 +986,48 @@ export type Database = {
         Row: {
           created_at: string | null
           id: string
-          subscription: Json
-          user_id: string | null
+          subscription: NonNullable<Json>
+          updated_at: string | null
+          user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
-          subscription: Json
-          user_id?: string | null
+          subscription: NonNullable<Json>
+          updated_at?: string | null
+          user_id: string
         }
         Update: {
           created_at?: string | null
           id?: string
-          subscription?: Json
-          user_id?: string | null
+          subscription?: NonNullable<Json>
+          updated_at?: string | null
+          user_id?: string
         }
         Relationships: []
       }
       system_settings: {
         Row: {
           description: string | null
-          id: string
           key: string
           updated_at: string | null
-          value: number
+          value: string
           value_text: string | null
         }
+        ComputedFields: never
         Insert: {
           description?: string | null
-          id?: string
           key: string
           updated_at?: string | null
-          value: number
+          value: string
           value_text?: string | null
         }
         Update: {
           description?: string | null
-          id?: string
           key?: string
           updated_at?: string | null
-          value?: number
+          value?: string
           value_text?: string | null
         }
         Relationships: []
@@ -770,6 +1037,16 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      admin_adjust_credit: {
+        Args: { p_amount: number; p_reason: string; p_user_id: string }
+        Returns: Json
+      }
+      admin_process_deposit: { Args: { p_request_id: string }; Returns: Json }
+      auto_confirm_payment_proofs: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      calculate_tier: { Args: { score: number }; Returns: string }
       complete_gcash_deposit: {
         Args: { p_received_amount: number; p_ref_no: string; p_secret?: string }
         Returns: Json
@@ -784,10 +1061,12 @@ export type Database = {
         }
         Returns: Json
       }
-      deduct_credit: {
-        Args: { p_amount: number; p_loan_id?: string; p_user_id: string }
-        Returns: Json
+      determine_trust_tier: {
+        Args: { score: number }
+        Returns: Database["public"]["Enums"]["user_tier"]
       }
+      is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      mark_overdue_loans: { Args: Record<PropertyKey, never>; Returns: number }
     }
     Enums: {
       user_tier: "Iron" | "Bronze" | "Silver" | "Gold" | "Platinum" | "Diamond"
@@ -806,12 +1085,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -835,11 +1114,11 @@ export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -860,11 +1139,11 @@ export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -885,11 +1164,11 @@ export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -902,11 +1181,11 @@ export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never,
+    : never) = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }

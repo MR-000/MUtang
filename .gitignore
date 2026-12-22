@@ -10,3 +10,7 @@ __pycache__/
 !.env.example
 .next/
 tsconfig.tsbuildinfo
+supabase/.temp/
+DOC/*.apk
+DOC/*.idsig
+android-gcash-forwarder/build/

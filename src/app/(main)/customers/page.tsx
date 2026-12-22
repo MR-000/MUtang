@@ -96,7 +96,7 @@ export default function Customers() {
         <h1 className="text-xl font-bold text-slate-900 dark:text-white">{t('customers')}</h1>
         <Dialog open={isOpen} onOpenChange={setIsOpen}>
           <DialogTrigger render={
-            <Button size="sm" className="bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:bg-slate-800 rounded-xl font-bold h-9 px-4">
+            <Button size="sm" className="bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:bg-slate-800 rounded-xl font-bold min-h-[44px] h-11 px-4">
               <Plus className="w-4 h-4 mr-1.5" />
               {t('add')}
             </Button>
@@ -161,15 +161,15 @@ export default function Customers() {
           <div className="text-center text-sm text-slate-500 py-8 animate-pulse">{t('loading')}</div>
         ) : filteredCustomers.length > 0 ? (
           filteredCustomers.map(customer => (
-            <div key={customer.id} className="bg-white border border-slate-100 p-4 rounded-2xl flex justify-between items-center shadow-sm">
+            <div key={customer.id} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-4 rounded-2xl flex justify-between items-center shadow-sm">
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 bg-blue-100 rounded-xl flex items-center justify-center text-blue-600 font-bold text-lg">
+                <div className="w-12 h-12 bg-blue-100 dark:bg-blue-900/30 rounded-xl flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold text-lg">
                   {customer.name.charAt(0).toUpperCase()}
                 </div>
                 <div>
                   <h3 className="font-bold text-slate-900 dark:text-white">{customer.name}</h3>
                   {customer.phone && (
-                    <div className="flex items-center text-xs text-slate-500 mt-0.5">
+                    <div className="flex items-center text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       <Phone className="w-3 h-3 mr-1" />
                       {customer.phone}
                     </div>

@@ -124,7 +124,7 @@ export default function Login() {
         <button 
           type="button"
           onClick={() => setLangOpen(!langOpen)}
-          className="bg-white/5 hover:bg-white/10 border border-white/10 backdrop-blur-md rounded-2xl px-4 py-2.5 text-white text-sm font-bold flex items-center gap-2 transition-all active:scale-95 shadow-lg shadow-black/20"
+          className="min-h-[44px] bg-white/5 hover:bg-white/10 border border-white/10 backdrop-blur-md rounded-2xl px-4 py-2.5 text-white text-sm font-bold flex items-center gap-2 transition-all active:scale-95 shadow-lg shadow-black/20"
         >
           <Globe className="w-4 h-4 text-amber-500" />
           <span className="uppercase">{language}</span>
@@ -140,7 +140,7 @@ export default function Login() {
                   setLanguage(lang.code as any);
                   setLangOpen(false);
                 }}
-                className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-all ${
+                className={`w-full min-h-[44px] text-left px-3 py-2 rounded-xl text-xs font-semibold transition-all ${
                   language === lang.code 
                     ? 'bg-amber-500 text-slate-950 font-bold' 
                     : 'text-slate-300 hover:bg-white/5 hover:text-white'
@@ -214,7 +214,7 @@ export default function Login() {
                   <button 
                     type="button"
                     onClick={(e) => handleSendOtp(e, 'signup')}
-                    className="text-amber-500 hover:text-amber-400 text-sm font-bold underline underline-offset-8 decoration-amber-500/30 transition-all"
+                    className="min-h-[44px] px-3 text-amber-500 hover:text-amber-400 text-sm font-bold underline underline-offset-8 decoration-amber-500/30 transition-all"
                   >
                     {t('create_trust_identity')}
                   </button>

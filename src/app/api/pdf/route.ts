@@ -1,671 +1,910 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, PDFFont, PDFImage, PDFPage, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
+import { createClient } from '@/lib/supabase-server';
+import { serviceClient } from '@/lib/supabase-service';
+import type { ScheduleItem } from '@/lib/loan-contract';
 
-// 폰트 바이너리 캐시
+type PdfDocType =
+  | 'loan_agreement'
+  | 'promissory_note'
+  | 'repayment_schedule'
+  | 'acknowledgment_of_receipt'
+  | 'all';
+
+const ALLOWED_DOCS: readonly PdfDocType[] = [
+  'loan_agreement',
+  'promissory_note',
+  'repayment_schedule',
+  'acknowledgment_of_receipt',
+  'all',
+];
+
+const ALLOWED_STORAGE_BUCKETS = new Set([
+  'id-verification',
+  'payment-proofs',
+  'user-ids',
+  'loan-documents',
+  'profile-assets',
+]);
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_FONT_BYTES = 30 * 1024 * 1024; // 30MB
+const FETCH_TIMEOUT_MS = 8000;
+const NOT_SPECIFIED = '명시되지 않음 / Not specified';
+
+// 서버 메모리 폰트 캐시 (읽기 전용 서버리스 환경 대응: 디스크 쓰기 금지)
 let cachedFontBytes: ArrayBuffer | null = null;
 
-async function getFontBytes() {
+async function fetchBufferWithLimit(url: string, maxBytes: number, timeoutMs: number): Promise<{ buffer: ArrayBuffer; contentType: string }> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const declaredLen = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw new Error(`Content too large: ${declaredLen}`);
+  }
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength > maxBytes) {
+    throw new Error(`Payload exceeds size limit: ${buffer.byteLength}`);
+  }
+  return { buffer, contentType: res.headers.get('content-type') || '' };
+}
+
+async function getFontBytes(): Promise<ArrayBuffer> {
   if (cachedFontBytes) return cachedFontBytes;
-  
+
+  // 배포 번들에 포함된 로컬 폰트가 있으면 읽기 전용으로 우선 로드
   const localFontPath = path.join(process.cwd(), 'public', 'NotoSansCJKkr-Regular.otf');
-  
-  // Try to load from local file cache first to prevent slow fetches
   if (fs.existsSync(localFontPath)) {
     try {
       const buffer = fs.readFileSync(localFontPath);
       cachedFontBytes = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
       return cachedFontBytes;
     } catch (e) {
-      console.error('Failed to read local font cache:', e);
+      console.error('[PDF API] Failed to read bundled local font:', e);
     }
   }
 
-  // Google Fonts or Github fallback with auto local caching
-  const fontUrl = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf';
-  try {
-    const res = await fetch(fontUrl);
-    if (!res.ok) {
-      throw new Error(`Font server returned status: ${res.status}`);
-    }
-    const arrayBuffer = await res.arrayBuffer();
-    cachedFontBytes = arrayBuffer;
-    
-    // Save to local cache asynchronously for next requests
+  // 원격 다운로드 후 메모리에만 캐시 (public 폴더 writeFileSync 금지)
+  const fontUrls = [
+    'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf',
+    'https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-kr@latest/korean-400-normal.ttf',
+  ];
+
+  for (const fontUrl of fontUrls) {
     try {
-      const dir = path.dirname(localFontPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(localFontPath, Buffer.from(arrayBuffer));
-    } catch (writeErr) {
-      console.error('Failed to write local font cache:', writeErr);
-    }
-    
-    return cachedFontBytes;
-  } catch (error) {
-    console.error('Failed to download Noto Sans CJK KR font from primary URL:', error);
-    const fallbackUrl = 'https://fonts.gstatic.com/s/notosanskr/v35/yGy47oWpbf3gURWgcQ2oO7mRL1A.ttf';
-    try {
-      const fallbackRes = await fetch(fallbackUrl);
-      if (!fallbackRes.ok) {
-        throw new Error(`Fallback returned status: ${fallbackRes.status}`);
-      }
-      const arrayBuffer = await fallbackRes.arrayBuffer();
-      cachedFontBytes = arrayBuffer;
-      
-      // Save fallback to local cache
-      try {
-        const dir = path.dirname(localFontPath);
-        if (!fs.existsSync(dir)) {
-          fs.mkdirSync(dir, { recursive: true });
-        }
-        fs.writeFileSync(localFontPath, Buffer.from(arrayBuffer));
-      } catch (writeErr) {
-        console.error('Failed to write local font cache for fallback:', writeErr);
-      }
-      
+      const { buffer } = await fetchBufferWithLimit(fontUrl, MAX_FONT_BYTES, 15000);
+      cachedFontBytes = buffer;
       return cachedFontBytes;
-    } catch (fallbackError) {
-      console.error('Failed to download Noto Sans KR font from fallback URL:', fallbackError);
-      throw new Error('Failed to download Noto Sans KR font from all URLs');
+    } catch (err) {
+      console.error('[PDF API] Font download failed:', fontUrl, err);
     }
   }
+
+  throw new Error('Failed to load Korean/English font');
 }
 
-// 외부 이미지 임베딩 (서버에서 가져오므로 CORS 문제 없음)
-async function embedImageFromUrl(pdfDoc: PDFDocument, url: string) {
-  if (!url) {
+// DB에 저장된 사진 값을 본 프로젝트 Supabase Storage 의 (bucket, path)로만 안전하게 파싱
+function parseStorageLocation(rawValue: unknown): { bucket: string; filePath: string } | null {
+  if (typeof rawValue !== 'string') return null;
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed.startsWith('data:')) return null;
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  let supabaseOrigin = '';
+  try {
+    supabaseOrigin = new URL(supabaseUrl).origin;
+  } catch {
     return null;
   }
-  if (url.startsWith('data:') || url.includes('base64,')) {
-    return await embedBase64Image(pdfDoc, url);
-  }
-  try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      console.error(`[embedImageFromUrl] Failed to fetch image: status=${res.status}, url=${url}`);
+
+  let candidateBucket = '';
+  let candidatePath = '';
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
       return null;
     }
-    const arrayBuffer = await res.arrayBuffer();
-    
-    // URL 확장자 또는 Content-Type 기반으로 png/jpg 판별
-    const contentType = res.headers.get('content-type') || '';
-    if (url.toLowerCase().endsWith('.png') || contentType.includes('image/png')) {
-      return await pdfDoc.embedPng(arrayBuffer);
+    // SSRF 차단: 반드시 본 프로젝트 Supabase URL origin 과 일치해야 함
+    if (parsed.origin !== supabaseOrigin) return null;
+
+    const match = parsed.pathname.match(/^\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/]+)\/(.+)$/);
+    if (!match || !match[1] || !match[2]) return null;
+    candidateBucket = decodeURIComponent(match[1]);
+    candidatePath = decodeURIComponent(match[2]);
+  } else {
+    const clean = trimmed.replace(/^\/+/, '');
+    const slashIdx = clean.indexOf('/');
+    if (slashIdx > 0) {
+      const firstSeg = clean.slice(0, slashIdx);
+      if (ALLOWED_STORAGE_BUCKETS.has(firstSeg)) {
+        candidateBucket = firstSeg;
+        candidatePath = clean.slice(slashIdx + 1);
+      } else {
+        candidateBucket = 'id-verification';
+        candidatePath = clean;
+      }
     } else {
-      return await pdfDoc.embedJpg(arrayBuffer);
+      return null;
     }
+  }
+
+  if (!ALLOWED_STORAGE_BUCKETS.has(candidateBucket)) return null;
+  if (!candidatePath || candidatePath.includes('..') || candidatePath.startsWith('/')) return null;
+
+  return { bucket: candidateBucket, filePath: candidatePath };
+}
+
+// 본 프로젝트 Supabase Storage 의 단기 서명 URL 로만 이미지 다운로드 (SSRF 및 과대 파일 차단)
+async function embedImageFromStorage(pdfDoc: PDFDocument, rawValue: unknown): Promise<PDFImage | null> {
+  const loc = parseStorageLocation(rawValue);
+  if (!loc) return null;
+
+  try {
+    const { data, error } = await serviceClient.storage
+      .from(loc.bucket)
+      .createSignedUrl(loc.filePath, 120);
+
+    if (error || !data?.signedUrl) {
+      console.error('[PDF API] createSignedUrl failed:', loc.bucket, error?.message);
+      return null;
+    }
+
+    const supabaseOrigin = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).origin;
+    const signedOrigin = new URL(data.signedUrl).origin;
+    if (signedOrigin !== supabaseOrigin) {
+      console.error('[PDF API] Signed URL origin mismatch');
+      return null;
+    }
+
+    const { buffer, contentType } = await fetchBufferWithLimit(data.signedUrl, MAX_IMAGE_BYTES, FETCH_TIMEOUT_MS);
+    const lowerPath = loc.filePath.toLowerCase();
+    if (contentType.includes('image/png') || lowerPath.endsWith('.png')) {
+      return await pdfDoc.embedPng(buffer);
+    }
+    return await pdfDoc.embedJpg(buffer);
   } catch (e) {
-    console.error('[embedImageFromUrl] Failed to embed image from url:', url, e);
+    console.error('[PDF API] Failed to embed storage image:', e);
     return null;
   }
 }
 
-// base64 서명 이미지 임베딩
-async function embedBase64Image(pdfDoc: PDFDocument, base64Data: string) {
-  if (!base64Data) {
-    return null;
-  }
+// DB 서명 base64 이미지 임베딩
+async function embedBase64Image(pdfDoc: PDFDocument, base64Data: unknown): Promise<PDFImage | null> {
+  if (typeof base64Data !== 'string' || !base64Data.trim()) return null;
   try {
-    let base64Str = base64Data;
-    let isPng = true; // 기본값 png로 세팅
+    let base64Str = base64Data.trim();
+    let isPng = true;
 
-    if (base64Data.includes(',')) {
-      const parts = base64Data.split(',');
-      base64Str = parts[1] ?? '';
-      const header = parts[0];
-      if (header?.includes('image/jpeg') || header?.includes('image/jpg')) {
+    if (base64Str.includes(',')) {
+      const parts = base64Str.split(',');
+      const header = parts[0] || '';
+      base64Str = parts[1] || '';
+      if (header.includes('image/jpeg') || header.includes('image/jpg')) {
         isPng = false;
       }
-    } else {
-      // data: 접두사가 없는 경우 데이터 내용을 통해 png 여부 간이 판별
-      if (base64Data.startsWith('/9j/')) {
-        isPng = false; // JPEG magic number
-      }
+    } else if (base64Str.startsWith('/9j/')) {
+      isPng = false;
     }
 
     const buffer = Buffer.from(base64Str, 'base64');
-    if (isPng) {
-      return await pdfDoc.embedPng(buffer);
-    } else {
-      return await pdfDoc.embedJpg(buffer);
-    }
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return null;
+    return isPng ? await pdfDoc.embedPng(buffer) : await pdfDoc.embedJpg(buffer);
   } catch (e) {
-    console.error('[embedBase64Image] Failed to embed base64 image:', e);
+    console.error('[PDF API] Failed to embed base64 signature:', e);
     return null;
   }
 }
 
-// 텍스트 자동 줄바꿈 헬퍼
-function wrapText(text: string, font: any, fontSize: number, maxWidth: number): string[] {
-  const words = text.split(' ');
+// 한글/영문 공용 자동 줄바꿈 (공백이 없는 긴 문장도 글자 단위로 분할)
+function wrapText(text: string, font: PDFFont, fontSize: number, maxWidth: number): string[] {
+  const safeText = String(text ?? '');
+  const paragraphs = safeText.split(/\r?\n/);
   const lines: string[] = [];
-  let currentLine = '';
 
-  for (const word of words) {
-    const testLine = currentLine ? `${currentLine} ${word}` : word;
-    const width = font.widthOfTextAtSize(testLine, fontSize);
-    if (width > maxWidth) {
-      if (currentLine) lines.push(currentLine);
-      currentLine = word;
-    } else {
-      currentLine = testLine;
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    let currentLine = '';
+    for (const ch of para) {
+      const candidate = currentLine + ch;
+      if (font.widthOfTextAtSize(candidate, fontSize) > maxWidth && currentLine.length > 0) {
+        lines.push(currentLine.trimEnd());
+        currentLine = ch === ' ' ? '' : ch;
+      } else {
+        currentLine = candidate;
+      }
+    }
+    if (currentLine.length > 0) lines.push(currentLine);
+  }
+
+  return lines.length > 0 ? lines : [''];
+}
+
+function formatPhp(value: unknown): string {
+  if (value === null || value === undefined || value === '') return NOT_SPECIFIED;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return NOT_SPECIFIED;
+  return `PHP ${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatRate(value: unknown): string {
+  if (value === null || value === undefined || value === '') return NOT_SPECIFIED;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return NOT_SPECIFIED;
+  return `${num.toFixed(2)}% p.a. (연 ${num.toFixed(2)}%)`;
+}
+
+function formatTextOrMissing(value: unknown): string {
+  if (typeof value !== 'string') return NOT_SPECIFIED;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : NOT_SPECIFIED;
+}
+
+function formatDateTime(value: unknown): string {
+  if (!value) return NOT_SPECIFIED;
+  const d = new Date(String(value));
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+}
+
+function parseJsonObject(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
     }
   }
-  if (currentLine) {
-    lines.push(currentLine);
+  return null;
+}
+
+function parseSchedule(raw: unknown): ScheduleItem[] {
+  let list: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return [];
+    }
   }
-  return lines;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item, idx) => ({
+      no: Number(item?.no ?? idx + 1),
+      dueDate: String(item?.dueDate ?? item?.due_date ?? ''),
+      principal: Number(item?.principal ?? 0),
+      interest: Number(item?.interest ?? 0),
+      total: Number(item?.total ?? 0),
+    }))
+    .filter((item) => item.dueDate && Number.isFinite(item.total));
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    
-    // Authorization 헤더에서 사용자 토큰 추출
+    // 1. 진입 즉시 로그인 검증 (Authorization Bearer 또는 쿠키 세션)
     const authHeader = req.headers.get('Authorization');
-    const userToken = authHeader?.replace('Bearer ', '') || null;
-    
-    let {
-      id,
-      lang,
-      lenderName,
-      lenderPhone,
-      borrowerName,
-      transactionDate,
-      amount,
-      interestRate,
-      repayAmount,
-      dueDate,
-      localTitle,
-      enTitle,
-      localDescription,
-      enDescription,
-      localPolicy,
-      enPolicy,
-      localDisclaimer,
-      enDisclaimer,
-      lenderSig,
-      borrowerSig,
-      photos,
-      transferredAt,
-      receivedAt,
-      labels
-    } = body;
+    const userToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const authSupabase = await createClient(userToken);
+    const { data: authData, error: authError } = userToken
+      ? await authSupabase.auth.getUser(userToken)
+      : await authSupabase.auth.getUser();
 
-    console.log('[PDF API] Received payload:', {
-      id,
-      lang,
-      lenderName,
-      borrowerName,
-      hasPhotosPayload: !!photos,
-      photosKeys: photos ? Object.keys(photos) : []
-    });
-
-    // photos가 모두 null이거나 id가 있으면 Supabase DB에서 직접 조회하여 폴백 및 상태 검증
-    let dbLenderSig = lenderSig;
-    let dbBorrowerSig = borrowerSig;
-    let isPendingSignature = false;
-
-    if (id) {
-      try {
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-        const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-        const supabase = createSupabaseClient(supabaseUrl, supabaseKey, {
-          global: { headers: userToken ? { Authorization: `Bearer ${userToken}` } : {} }
-        });
-        
-        // Query loan and related profiles in a single query
-        const { data: loanData, error: loanError } = await supabase
-          .from('loans')
-          .select('status, verification_evidence, signature_data, lender_id, borrower_id, amount, repay_amount, description, due_date, created_at, lender:profiles!loans_lender_id_fkey(full_name, phone_number, gcash_number), borrower:profiles!loans_borrower_id_fkey(full_name, phone_number, gcash_number)')
-          .eq('id', id)
-          .single();
-
-        if (loanError || !loanData) {
-          console.error('[PDF API] DB Loan Load Error or Unauthenticated:', loanError);
-          return NextResponse.json(
-            { error: 'Failed to authorize or verify the loan record from DB.' },
-            { status: 403 }
-          );
-        }
-        
-        let dbLenderGcash = '';
-        let dbBorrowerGcash = '';
-
-        if (loanData) {
-          console.log('[PDF API] DB Load Success. status:', loanData.status);
-          
-          // Force binding database values to prevent client-side forgery
-          amount = `₱${Number(loanData.amount).toFixed(2)}`;
-          repayAmount = loanData.repay_amount ? `₱${Number(loanData.repay_amount).toFixed(2)}` : '-';
-          
-          if (loanData.amount && loanData.repay_amount && Number(loanData.amount) > 0) {
-            const interest = ((Number(loanData.repay_amount) - Number(loanData.amount)) / Number(loanData.amount)) * 100;
-            interestRate = `${interest.toFixed(1)}%`;
-          } else {
-            interestRate = '-';
-          }
-          
-          dueDate = loanData.due_date || '-';
-          localDescription = loanData.description || '-';
-          enDescription = loanData.description || '-';
-          
-          if (loanData.created_at) {
-            const cDate = new Date(loanData.created_at);
-            transactionDate = cDate.toISOString().replace('T', ' ').substring(0, 16);
-          }
-          
-          const dbLender: any = Array.isArray(loanData.lender) ? loanData.lender[0] : loanData.lender;
-          const dbBorrower: any = Array.isArray(loanData.borrower) ? loanData.borrower[0] : loanData.borrower;
-
-          lenderName = dbLender?.full_name || '-';
-          lenderPhone = dbLender?.phone_number || '-';
-          borrowerName = dbBorrower?.full_name || '-';
-          
-          dbLenderGcash = dbLender?.gcash_number || '';
-          dbBorrowerGcash = dbBorrower?.gcash_number || '';
-
-          if (['pending_signature', 'waiting_transfer', 'waiting_receipt'].includes(loanData.status)) {
-            isPendingSignature = true;
-          }
-          let evidence = loanData.verification_evidence;
-          if (typeof evidence === 'string') {
-            try { evidence = JSON.parse(evidence); } catch { evidence = null; }
-          }
-          if (evidence) {
-            if (evidence.photos) {
-              photos = evidence.photos;
-            }
-            if (evidence.transferred_at && !transferredAt) {
-              const formattedDate = new Date(evidence.transferred_at);
-              transferredAt = formattedDate.toISOString().replace('T', ' ').substring(0, 16);
-            }
-            if (evidence.received_at && !receivedAt) {
-              const formattedDate = new Date(evidence.received_at);
-              receivedAt = formattedDate.toISOString().replace('T', ' ').substring(0, 16);
-            }
-          }
-          // 서명도 DB에서 폴백
-          if (!lenderSig || !borrowerSig) {
-            let sigs = loanData.signature_data;
-            if (typeof sigs === 'string') {
-              try { sigs = JSON.parse(sigs); } catch { sigs = null; }
-            }
-            dbLenderSig = sigs?.lender || lenderSig;
-            dbBorrowerSig = sigs?.borrower || borrowerSig;
-          }
-        }
-        
-        // 최종 주입용 변수로 정의
-        body.dbLenderGcash = dbLenderGcash;
-        body.dbBorrowerGcash = dbBorrowerGcash;
-      } catch (dbErr) {
-        console.error('[PDF API] DB fallback error:', dbErr);
-        return NextResponse.json({ error: 'Internal server error validating PDF parameters.' }, { status: 500 });
-      }
+    const caller = authData?.user;
+    if (authError || !caller) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    if (isPendingSignature) {
+    // 2. 요청 본문 검증 (id 필수, body.photos 완전 무시)
+    let body: Record<string, unknown>;
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+
+    const id = typeof body?.id === 'string' ? body.id.trim() : '';
+    if (!id || !UUID_REGEX.test(id)) {
+      return NextResponse.json({ error: 'A valid loan id (UUID) is required.' }, { status: 400 });
+    }
+
+    const rawDoc = body?.doc === undefined || body?.doc === null || body?.doc === '' ? 'all' : body.doc;
+    if (typeof rawDoc !== 'string' || !ALLOWED_DOCS.includes(rawDoc as PdfDocType)) {
+      return NextResponse.json({ error: 'Invalid doc parameter.' }, { status: 400 });
+    }
+    const docType = rawDoc as PdfDocType;
+
+    // 3. serviceClient 로 호출자 관리자 여부 및 대출 정보 조회 (실제 DB 컬럼만 사용)
+    const [{ data: callerProfile }, { data: loanData, error: loanError }] = await Promise.all([
+      serviceClient.from('profiles').select('is_admin').eq('id', caller.id).maybeSingle(),
+      serviceClient
+        .from('loans')
+        .select(`
+          id, status, lender_id, borrower_id, amount, repay_amount, description, due_date, created_at,
+          signature_data, verification_evidence, paid_at, payment_method, payment_reference,
+          principal_amount, processing_fee, net_proceeds, interest_rate, total_interest,
+          term_days, installment_count, installment_amount, repayment_schedule,
+          penalty_interest_rate, late_fee, prepayment_terms, default_terms, collection_terms,
+          required_documents, terms_accepted_at,
+          lender:profiles!loans_lender_id_fkey(full_name, phone, gcash_number),
+          borrower:profiles!loans_borrower_id_fkey(full_name, phone, gcash_number)
+        `)
+        .eq('id', id)
+        .maybeSingle(),
+    ]);
+
+    if (loanError) {
+      console.error('[PDF API] Failed to load loan:', loanError.message);
+      return NextResponse.json({ error: 'Failed to load loan record.' }, { status: 500 });
+    }
+    if (!loanData) {
+      return NextResponse.json({ error: 'Loan not found.' }, { status: 404 });
+    }
+
+    const isAdmin = Boolean(callerProfile?.is_admin);
+    const isParticipant = loanData.lender_id === caller.id || loanData.borrower_id === caller.id;
+    if (!isParticipant && !isAdmin) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    if (['pending_signature', 'waiting_transfer', 'waiting_receipt'].includes(String(loanData.status || ''))) {
       return NextResponse.json(
         { error: 'PDF is not available before the transaction is fully signed and verified.' },
         { status: 403 }
       );
     }
 
-    // DB 폴백 서명 적용
-    if (dbLenderSig && !lenderSig) lenderSig = dbLenderSig;
-    if (dbBorrowerSig && !borrowerSig) borrowerSig = dbBorrowerSig;
+    // 4. DB 데이터 정규화 (클라이언트 위조 방지: body의 금액/사진/서명은 사용하지 않음)
+    const dbLender = Array.isArray(loanData.lender) ? loanData.lender[0] : loanData.lender;
+    const dbBorrower = Array.isArray(loanData.borrower) ? loanData.borrower[0] : loanData.borrower;
 
-    // 다국어 기본값 세팅
-    const defaultLabels = {
-      lender: '채권자',
-      borrower: '채무자',
-      date: '거래 일자',
-      termsTitle: '거래 조건 및 세부 규칙',
-      principal: '원금',
-      interest: '이율',
-      repayment: '상환 총액',
-      due: '만기일',
-      lenderSignature: '채권자 서명',
-      borrowerSignature: '채무자 서명',
-      noSignature: '서명 미등록',
-      description: '거래 내용',
-      overdue: '연체 규정',
-      transferStatus: '송수신 상태',
-      transferCompleted: '송금 완료',
-      receiptCompleted: '수령 완료'
-    };
-    const activeLabels = { ...defaultLabels, ...labels };
+    const lenderName = dbLender?.full_name || NOT_SPECIFIED;
+    const lenderPhone = dbLender?.phone || NOT_SPECIFIED;
+    const lenderGcash = dbLender?.gcash_number || NOT_SPECIFIED;
+    const borrowerName = dbBorrower?.full_name || NOT_SPECIFIED;
+    const borrowerPhone = dbBorrower?.phone || NOT_SPECIFIED;
+    const borrowerGcash = dbBorrower?.gcash_number || NOT_SPECIFIED;
 
-    // 1. PDF 도큐먼트 초기화 및 폰트 로드
+    const evidence = parseJsonObject(loanData.verification_evidence);
+    const dbPhotos = evidence?.photos && typeof evidence.photos === 'object' ? evidence.photos : null;
+    const transferredAt = formatDateTime(evidence?.transferred_at);
+    const receivedAt = formatDateTime(evidence?.received_at);
+    const createdAtText = formatDateTime(loanData.created_at);
+    const termsAcceptedAt = formatDateTime(loanData.terms_accepted_at);
+
+    const sigs = parseJsonObject(loanData.signature_data);
+    const lenderSigData = sigs?.lender || null;
+    const borrowerSigData = sigs?.borrower || null;
+
+    const principalVal = loanData.principal_amount ?? loanData.amount;
+    const principalText = formatPhp(principalVal);
+    const processingFeeText = formatPhp(loanData.processing_fee);
+    const netProceedsText = formatPhp(loanData.net_proceeds);
+    const interestRateText = formatRate(loanData.interest_rate);
+    const totalInterestText = formatPhp(loanData.total_interest);
+    const totalRepayText = formatPhp(loanData.repay_amount);
+    const termDaysText =
+      loanData.term_days !== null && loanData.term_days !== undefined
+        ? `${loanData.term_days} days (${loanData.term_days}일)`
+        : NOT_SPECIFIED;
+    const installmentText =
+      loanData.installment_count !== null &&
+      loanData.installment_count !== undefined &&
+      loanData.installment_amount !== null &&
+      loanData.installment_amount !== undefined
+        ? `${loanData.installment_count}회 / ${formatPhp(loanData.installment_amount)}`
+        : loanData.installment_count !== null && loanData.installment_count !== undefined
+          ? `${loanData.installment_count}회`
+          : NOT_SPECIFIED;
+    const dueDateText = loanData.due_date ? String(loanData.due_date) : NOT_SPECIFIED;
+    const penaltyInterestText = formatRate(loanData.penalty_interest_rate);
+    const lateFeeText = formatPhp(loanData.late_fee);
+    const prepaymentText = formatTextOrMissing(loanData.prepayment_terms);
+    const defaultTermsText = formatTextOrMissing(loanData.default_terms);
+    const collectionTermsText = formatTextOrMissing(loanData.collection_terms);
+    const descriptionText = formatTextOrMissing(loanData.description);
+    const schedule = parseSchedule(loanData.repayment_schedule);
+
+    // 5. PDF 초기화 및 폰트/서명/로고 로드
     const pdfDoc = await PDFDocument.create();
     pdfDoc.registerFontkit(fontkit);
     const fontBytes = await getFontBytes();
     const font = await pdfDoc.embedFont(fontBytes);
 
-    // GCash 데이터 바인딩
-    const lenderGcash = body.dbLenderGcash || body.lenderGcash || '-';
-    const borrowerGcash = body.dbBorrowerGcash || body.borrowerGcash || '-';
-
-    // MUtang 로고 임베딩 (Vercel 및 로컬 호환)
-    let logoImg: any = null;
+    let logoImg: PDFImage | null = null;
     try {
-      const primaryPath = path.join(process.cwd(), 'DOC', 'android.png');
-      let logoBytes: Buffer | null = null;
-      if (fs.existsSync(primaryPath)) {
-        logoBytes = fs.readFileSync(primaryPath);
-      } else {
-        const secondaryPath = path.join(process.cwd(), 'public', 'pwa-512x512.png');
-        if (fs.existsSync(secondaryPath)) {
-          logoBytes = fs.readFileSync(secondaryPath);
+      const logoCandidates = [
+        path.join(process.cwd(), 'public', 'icon-192.png'),
+        path.join(process.cwd(), 'public', 'android-192.png'),
+        path.join(process.cwd(), 'DOC', 'android.png'),
+      ];
+      for (const candidate of logoCandidates) {
+        if (fs.existsSync(candidate)) {
+          logoImg = await pdfDoc.embedPng(fs.readFileSync(candidate));
+          break;
         }
-      }
-      if (logoBytes) {
-        logoImg = await pdfDoc.embedPng(logoBytes);
       }
     } catch (e) {
-      console.error('[PDF API] Logo load or embed error:', e);
+      console.error('[PDF API] Logo load error:', e);
     }
 
-    // 2. 공통 드로잉 스타일 도구
-    const primaryColor = rgb(0.12, 0.23, 0.54); // #1e3a8a (Navy)
-    const textColor = rgb(0.06, 0.09, 0.16); // #0f172a (Dark slate)
-    const grayColor = rgb(0.39, 0.45, 0.55); // #64748b (Slate gray)
-    const redColor = rgb(0.86, 0.11, 0.28); // #e11d48 (Rose)
-    const borderGray = rgb(0.89, 0.91, 0.94); // #e2e8f0
-    const lightBackground = rgb(0.97, 0.98, 0.99); // #f8fafc
+    const lenderSigImg = await embedBase64Image(pdfDoc, lenderSigData);
+    const borrowerSigImg = await embedBase64Image(pdfDoc, borrowerSigData);
 
-    // 서명 이미지 미리 임베딩하여 공유
-    const lenderSigImg = await embedBase64Image(pdfDoc, lenderSig);
-    const borrowerSigImg = await embedBase64Image(pdfDoc, borrowerSig);
+    // 공통 스타일
+    const PAGE_W = 595.28; // A4
+    const PAGE_H = 841.89;
+    const MARGIN = 40;
+    const CONTENT_W = PAGE_W - MARGIN * 2;
+    const primaryColor = rgb(0.12, 0.23, 0.54);
+    const textColor = rgb(0.06, 0.09, 0.16);
+    const grayColor = rgb(0.39, 0.45, 0.55);
+    const redColor = rgb(0.75, 0.12, 0.22);
+    const borderGray = rgb(0.86, 0.89, 0.93);
+    const bgLight = rgb(0.97, 0.98, 0.99);
+    const bgWarn = rgb(0.99, 0.95, 0.95);
 
-    const isEnglishOnly = lang === 'en';
-
-    // ==========================================
-    // 1페이지: 현지어 계약서 (한국어/타갈로그어 등) - 영어 선택 시 제외
-    // ==========================================
-    if (!isEnglishOnly) {
-      const page1 = pdfDoc.addPage([612, 792]); // Letter 크기
-      
-      // 상단 타이틀 영역
-      page1.drawText(localTitle || '외상거래 계약서 및 원장 기록', { x: 40, y: 720, size: 18, font, color: primaryColor });
-      page1.drawText(`Transaction ID: ${id}`, { x: 40, y: 700, size: 8, font, color: grayColor });
+    const drawHeader = (page: PDFPage, titleEn: string, titleKo: string): number => {
+      page.drawText(titleEn, { x: MARGIN, y: PAGE_H - 48, size: 16, font, color: primaryColor });
+      page.drawText(titleKo, { x: MARGIN, y: PAGE_H - 66, size: 11, font, color: textColor });
+      page.drawText(`Loan ID: ${id}  |  Status: ${loanData.status || '-'}  |  Created: ${createdAtText}`, {
+        x: MARGIN,
+        y: PAGE_H - 82,
+        size: 7.5,
+        font,
+        color: grayColor,
+      });
       if (logoImg) {
-        page1.drawImage(logoImg, { x: 520, y: 705, width: 45, height: 45 });
+        page.drawImage(logoImg, { x: PAGE_W - MARGIN - 38, y: PAGE_H - 76, width: 38, height: 38 });
       }
-      page1.drawLine({ start: { x: 40, y: 690 }, end: { x: 572, y: 690 }, thickness: 1.5, color: borderGray });
-
-      // 당사자 인적 정보 박스 배경
-      page1.drawRectangle({ x: 40, y: 560, width: 532, height: 115, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-      
-      // 당사자 정보 텍스트
-      page1.drawText(`${activeLabels.lender}:`, { x: 55, y: 650, size: 10, font, color: grayColor });
-      page1.drawText(`${lenderName || '-'} (GCash: ${lenderGcash})`, { x: 170, y: 650, size: 10, font, color: textColor });
-      
-      page1.drawText(`${activeLabels.borrower}:`, { x: 55, y: 630, size: 10, font, color: grayColor });
-      page1.drawText(`${borrowerName || '-'} (GCash: ${borrowerGcash})`, { x: 170, y: 630, size: 10, font, color: textColor });
-      
-      page1.drawText(`${activeLabels.date}:`, { x: 55, y: 610, size: 10, font, color: grayColor });
-      page1.drawText(`${transactionDate || '-'}`, { x: 170, y: 610, size: 10, font, color: textColor });
-
-      // 송금 및 수령 완료 정보
-      const transferStatusText = `${activeLabels.transferStatus}: ${activeLabels.transferCompleted} (${transferredAt || '-'}) / ${activeLabels.receiptCompleted} (${receivedAt || '-'})`;
-      page1.drawText(transferStatusText, { x: 55, y: 590, size: 9, font, color: primaryColor });
-
-      // 거래 조건 표 (Table)
-      page1.drawText(activeLabels.termsTitle, { x: 40, y: 530, size: 12, font, color: textColor });
-      
-      // 표 헤더 배경
-      page1.drawRectangle({ x: 40, y: 485, width: 532, height: 30, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-      page1.drawText(activeLabels.principal, { x: 55, y: 497, size: 9, font, color: grayColor });
-      page1.drawText(activeLabels.interest, { x: 180, y: 497, size: 9, font, color: grayColor });
-      page1.drawText(activeLabels.repayment, { x: 300, y: 497, size: 9, font, color: grayColor });
-      page1.drawText(activeLabels.due, { x: 450, y: 497, size: 9, font, color: grayColor });
-
-      // 표 데이터
-      page1.drawRectangle({ x: 40, y: 445, width: 532, height: 40, borderColor: borderGray, borderWidth: 1 });
-      page1.drawText(amount || '-', { x: 55, y: 460, size: 11, font, color: textColor });
-      page1.drawText(interestRate || '-', { x: 180, y: 460, size: 11, font, color: primaryColor });
-      page1.drawText(repayAmount || '-', { x: 300, y: 460, size: 11, font, color: textColor });
-      page1.drawText(dueDate || '-', { x: 450, y: 460, size: 11, font, color: redColor });
-
-      // 상세 내용 및 연체 규정 박스
-      page1.drawRectangle({ x: 40, y: 340, width: 532, height: 90, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-      
-      const wrappedLocalDesc = wrapText(`${activeLabels.description}: ${localDescription || '-'}`, font, 10, 500);
-      let descY = 410;
-      wrappedLocalDesc.slice(0, 2).forEach(line => {
-        page1.drawText(line, { x: 55, y: descY, size: 10, font, color: textColor });
-        descY -= 16;
+      page.drawLine({
+        start: { x: MARGIN, y: PAGE_H - 92 },
+        end: { x: PAGE_W - MARGIN, y: PAGE_H - 92 },
+        thickness: 1.5,
+        color: primaryColor,
       });
-
-      const wrappedLocalPolicy = wrapText(`${activeLabels.overdue}: ${localPolicy || '-'}`, font, 10, 500);
-      let policyY = descY - 6;
-      wrappedLocalPolicy.slice(0, 2).forEach(line => {
-        page1.drawText(line, { x: 55, y: policyY, size: 10, font, color: redColor });
-        policyY -= 16;
-      });
-
-      // 법적 서약 및 고지 사항
-      page1.drawRectangle({ x: 40, y: 210, width: 532, height: 115, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-      const wrappedLocalDisclaimer = wrapText(localDisclaimer || '', font, 9, 500);
-      let discLocalY = 300;
-      wrappedLocalDisclaimer.slice(0, 6).forEach(line => {
-        page1.drawText(line, { x: 55, y: discLocalY, size: 9, font, color: grayColor });
-        discLocalY -= 14;
-      });
-
-      // 채권자 서명 박스
-      page1.drawRectangle({ x: 40, y: 60, width: 250, height: 140, borderColor: borderGray, borderWidth: 1 });
-      page1.drawText(activeLabels.lenderSignature, { x: 50, y: 180, size: 10, font, color: grayColor });
-      if (lenderSigImg) {
-        page1.drawImage(lenderSigImg, { x: 75, y: 90, width: 180, height: 65 });
-      } else {
-        page1.drawText(activeLabels.noSignature, { x: 120, y: 115, size: 10, font, color: grayColor });
-      }
-      page1.drawText(lenderName || '-', { x: 50, y: 70, size: 10, font, color: textColor });
-      // 채무자 서명 박스
-      page1.drawRectangle({ x: 322, y: 60, width: 250, height: 140, borderColor: borderGray, borderWidth: 1 });
-      page1.drawText(activeLabels.borrowerSignature, { x: 332, y: 180, size: 10, font, color: grayColor });
-      if (borrowerSigImg) {
-        page1.drawImage(borrowerSigImg, { x: 357, y: 90, width: 180, height: 65 });
-      } else {
-        page1.drawText(activeLabels.noSignature, { x: 402, y: 115, size: 10, font, color: grayColor });
-      }
-      page1.drawText(borrowerName || '-', { x: 332, y: 70, size: 10, font, color: textColor });
-    }
-
-    // ==========================================
-    // 2페이지 (영어 선택 시 1페이지): 영문 계약서 (English Version)
-    // ==========================================
-    const page2 = pdfDoc.addPage([612, 792]);
-    
-    // 상단 타이틀 영역
-    page2.drawText(enTitle || 'Credit Transaction Agreement', { x: 40, y: 720, size: 18, font, color: primaryColor });
-    page2.drawText(`Transaction ID: ${id}`, { x: 40, y: 700, size: 8, font, color: grayColor });
-    if (logoImg) {
-      page2.drawImage(logoImg, { x: 520, y: 705, width: 45, height: 45 });
-    }
-    page2.drawLine({ start: { x: 40, y: 690 }, end: { x: 572, y: 690 }, thickness: 1.5, color: borderGray });
-
-    // 당사자 인적 정보 박스 배경
-    page2.drawRectangle({ x: 40, y: 560, width: 532, height: 115, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-    
-    // 당사자 정보 텍스트
-    page2.drawText(`Lender:`, { x: 55, y: 650, size: 10, font, color: grayColor });
-    page2.drawText(`${lenderName || '-'} (GCash: ${lenderGcash})`, { x: 170, y: 650, size: 10, font, color: textColor });
-    
-    page2.drawText(`Borrower:`, { x: 55, y: 630, size: 10, font, color: grayColor });
-    page2.drawText(`${borrowerName || '-'} (GCash: ${borrowerGcash})`, { x: 170, y: 630, size: 10, font, color: textColor });
-    
-    page2.drawText(`Transaction Date:`, { x: 55, y: 610, size: 10, font, color: grayColor });
-    page2.drawText(`${transactionDate || '-'}`, { x: 170, y: 610, size: 10, font, color: textColor });
-
-    // 송금 및 수령 완료 정보
-    const transferStatusEnText = `Transfer Status: Sent (${transferredAt || '-'}) / Received (${receivedAt || '-'})`;
-    page2.drawText(transferStatusEnText, { x: 55, y: 590, size: 9, font, color: primaryColor });
-
-    // 거래 조건 표 (Table)
-    page2.drawText('Financial Terms and Conditions', { x: 40, y: 530, size: 12, font, color: textColor });
-    
-    // 표 헤더 배경
-    page2.drawRectangle({ x: 40, y: 485, width: 532, height: 30, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-    page2.drawText('Principal Amount', { x: 55, y: 497, size: 9, font, color: grayColor });
-    page2.drawText('Interest Rate', { x: 180, y: 497, size: 9, font, color: grayColor });
-    page2.drawText('Repayment Amount', { x: 300, y: 497, size: 9, font, color: grayColor });
-    page2.drawText('Due Date', { x: 450, y: 497, size: 9, font, color: grayColor });
-
-    // 표 데이터
-    page2.drawRectangle({ x: 40, y: 445, width: 532, height: 40, borderColor: borderGray, borderWidth: 1 });
-    page2.drawText(amount || '-', { x: 55, y: 460, size: 11, font, color: textColor });
-    page2.drawText(interestRate || '-', { x: 180, y: 460, size: 11, font, color: primaryColor });
-    page2.drawText(repayAmount || '-', { x: 300, y: 460, size: 11, font, color: textColor });
-    page2.drawText(dueDate || '-', { x: 450, y: 460, size: 11, font, color: redColor });
-
-    // 상세 내용 및 연체 규정 박스
-    page2.drawRectangle({ x: 40, y: 340, width: 532, height: 90, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-    
-    const wrappedEnDesc = wrapText(`Description: ${enDescription || '-'}`, font, 10, 500);
-    let descEnY = 410;
-    wrappedEnDesc.slice(0, 2).forEach(line => {
-      page2.drawText(line, { x: 55, y: descEnY, size: 10, font, color: textColor });
-      descEnY -= 16;
-    });
-
-    const wrappedEnPolicy = wrapText(`Overdue Rules: ${enPolicy || '-'}`, font, 10, 500);
-    let policyEnY = descEnY - 6;
-    wrappedEnPolicy.slice(0, 2).forEach(line => {
-      page2.drawText(line, { x: 55, y: policyEnY, size: 10, font, color: redColor });
-      policyEnY -= 16;
-    });
-
-    // 법적 서약 및 고지 사항
-    page2.drawRectangle({ x: 40, y: 210, width: 532, height: 115, color: lightBackground, borderColor: borderGray, borderWidth: 1 });
-    const wrappedEnDisclaimer = wrapText(enDisclaimer || '', font, 9, 500);
-    let discEnY2 = 300;
-    wrappedEnDisclaimer.slice(0, 6).forEach(line => {
-      page2.drawText(line, { x: 55, y: discEnY2, size: 9, font, color: grayColor });
-      discEnY2 -= 14;
-    });
-
-    // 서명 영역 그리기
-    // 채권자 서명 박스
-    page2.drawRectangle({ x: 40, y: 60, width: 250, height: 140, borderColor: borderGray, borderWidth: 1 });
-    page2.drawText('Lender Signature', { x: 50, y: 180, size: 10, font, color: grayColor });
-    if (lenderSigImg) {
-      page2.drawImage(lenderSigImg, { x: 75, y: 90, width: 180, height: 65 });
-    } else {
-      page2.drawText('No Signature', { x: 120, y: 115, size: 10, font, color: grayColor });
-    }
-    page2.drawText(lenderName || '-', { x: 50, y: 70, size: 10, font, color: textColor });
-
-    // 채무자 서명 박스
-    page2.drawRectangle({ x: 322, y: 60, width: 250, height: 140, borderColor: borderGray, borderWidth: 1 });
-    page2.drawText('Borrower Signature', { x: 332, y: 180, size: 10, font, color: grayColor });
-    if (borrowerSigImg) {
-      page2.drawImage(borrowerSigImg, { x: 357, y: 90, width: 180, height: 65 });
-    } else {
-      page2.drawText('No Signature', { x: 402, y: 115, size: 10, font, color: grayColor });
-    }
-    page2.drawText(borrowerName || '-', { x: 332, y: 70, size: 10, font, color: textColor });
-
-
-    // ==========================================
-    // 3페이지 및 4페이지: 법적 신원 증빙 자료 첨부 (Lender & Borrower 분할)
-    // ==========================================
-    const renderEvidencePage = async (title: string, personPhotos: any) => {
-      console.log(`[PDF API] renderEvidencePage start. title=${title}, photos=${JSON.stringify(personPhotos)}`);
-      if (!personPhotos) {
-        console.log(`[PDF API] personPhotos is null for title=${title}`);
-        return;
-      }
-      const keys = ['front1', 'back1', 'front2', 'back2', 'selfie'];
-      const hasAnyPhoto = keys.some(k => personPhotos[k]);
-      console.log(`[PDF API] hasAnyPhoto for title=${title} is ${hasAnyPhoto}`);
-      if (!hasAnyPhoto) return;
-
-      const page = pdfDoc.addPage([612, 792]);
-      
-      // 상단 타이틀 영역
-      page.drawText(title, { x: 40, y: 720, size: 16, font, color: primaryColor });
-      page.drawText('Transaction Legal Security Records', { x: 40, y: 700, size: 8, font, color: grayColor });
-      page.drawLine({ start: { x: 40, y: 690 }, end: { x: 572, y: 690 }, thickness: 1.5, color: borderGray });
-
-      // 안내 문구
-      page.drawText(
-        'The following documents were securely captured and verified through AI ML Kit scanning during transaction',
-        { x: 40, y: 665, size: 8, font, color: textColor }
-      );
-      page.drawText(
-        'agreement to ensure the legal binding and non-repudiation.',
-        { x: 40, y: 652, size: 8, font, color: textColor }
-      );
-
-      const photoLabels: Record<string, string> = {
-        front1: 'ID FRONT 1',
-        back1: 'ID BACK 1',
-        front2: 'ID FRONT 2',
-        back2: 'ID BACK 2',
-        selfie: 'LIVELINESS SELFIE'
-      };
-
-      let xPos = 40;
-      let yPos = 460;
-      const cardWidth = 150;
-      const cardHeight = 150;
-      const gap = 20;
-
-      for (const key of keys) {
-        const imgUrl = personPhotos[key];
-        console.log(`[PDF API] key=${key}, imgUrl=${imgUrl}`);
-        if (!imgUrl) continue;
-
-        const embedImg = await embedImageFromUrl(pdfDoc, imgUrl);
-        console.log(`[PDF API] embedImageResult for key=${key} is ${!!embedImg}`);
-        if (embedImg) {
-          page.drawRectangle({ x: xPos, y: yPos, width: cardWidth, height: cardHeight, borderColor: borderGray, borderWidth: 1 });
-          page.drawImage(embedImg, { x: xPos + 10, y: yPos + 30, width: cardWidth - 20, height: cardHeight - 50 });
-          page.drawText(photoLabels[key] ?? '', { x: xPos + 15, y: yPos + 12, size: 8, font, color: grayColor });
-
-          xPos += cardWidth + gap;
-          if (xPos + cardWidth > 572) {
-            xPos = 40;
-            yPos -= cardHeight + gap;
-          }
-        }
-      }
+      return PAGE_H - 110;
     };
 
-    console.log('[PDF API] photos value right before render:', JSON.stringify(photos));
-    if (photos) {
-      if (photos.lender || photos.borrower) {
-        console.log('[PDF API] Rendering split pages for lender and borrower');
-        await renderEvidencePage('Lender Identity Verification Evidence', photos.lender);
-        await renderEvidencePage('Borrower Identity Verification Evidence', photos.borrower);
+    const drawFooter = (page: PDFPage, label: string) => {
+      page.drawText(`MUtang Legal Document  |  ${label}`, {
+        x: MARGIN,
+        y: 22,
+        size: 7,
+        font,
+        color: grayColor,
+      });
+    };
+
+    const drawSignatureSection = (page: PDFPage, yTop: number) => {
+      const boxH = 100;
+      const boxW = (CONTENT_W - 16) / 2;
+      const yBox = yTop - boxH;
+
+      // 채권자 서명
+      page.drawRectangle({ x: MARGIN, y: yBox, width: boxW, height: boxH, borderColor: borderGray, borderWidth: 1, color: bgLight });
+      page.drawText('Lender Signature / 대출자(채권자) 서명', { x: MARGIN + 10, y: yBox + boxH - 16, size: 8, font, color: grayColor });
+      if (lenderSigImg) {
+        page.drawImage(lenderSigImg, { x: MARGIN + 20, y: yBox + 26, width: boxW - 40, height: 50 });
       } else {
-        console.log('[PDF API] Rendering single fallback page');
-        // 기존 구조 호환을 위한 폴백
-        await renderEvidencePage('Identity Verification Evidence', photos);
+        page.drawText(NOT_SPECIFIED, { x: MARGIN + 12, y: yBox + 46, size: 8, font, color: grayColor });
+      }
+      page.drawText(`${lenderName}`, { x: MARGIN + 10, y: yBox + 10, size: 8.5, font, color: textColor });
+
+      // 채무자 서명
+      const rx = MARGIN + boxW + 16;
+      page.drawRectangle({ x: rx, y: yBox, width: boxW, height: boxH, borderColor: borderGray, borderWidth: 1, color: bgLight });
+      page.drawText('Borrower Signature / 채무자 서명', { x: rx + 10, y: yBox + boxH - 16, size: 8, font, color: grayColor });
+      if (borrowerSigImg) {
+        page.drawImage(borrowerSigImg, { x: rx + 20, y: yBox + 26, width: boxW - 40, height: 50 });
+      } else {
+        page.drawText(NOT_SPECIFIED, { x: rx + 12, y: yBox + 46, size: 8, font, color: grayColor });
+      }
+      page.drawText(`${borrowerName}`, { x: rx + 10, y: yBox + 10, size: 8.5, font, color: textColor });
+    };
+
+    const drawSecNotice = (page: PDFPage, yTop: number): number => {
+      const notices = [
+        '[필리핀 법규 및 SEC 안내 / Legal & SEC Interest Cap Notice]',
+        '1. 이자 지급은 반드시 서면으로 명시 합의된 경우에만 효력이 있습니다 (Interest shall be payable only when expressly stipulated in writing - Civil Code Art. 1956).',
+        '2. 과도하거나 비양심적인 이율은 필리핀 법원 및 SEC 규정에 따라 무효 또는 감경될 수 있으며, 본 플랫폼은 이자율과 연체이자율 모두 연 6% 상한을 적용합니다 (Excessive rates may be void; capped at 6% per annum on MUtang).',
+        '3. 연체료(Late Payment Fee)는 원금의 5% 이내 정액으로 제한됩니다.',
+      ];
+      const boxLines: string[] = [];
+      for (const n of notices) {
+        boxLines.push(...wrapText(n, font, 7.2, CONTENT_W - 20));
+      }
+      const lineH = 10.5;
+      const boxH = boxLines.length * lineH + 14;
+      const yBox = yTop - boxH;
+
+      page.drawRectangle({ x: MARGIN, y: yBox, width: CONTENT_W, height: boxH, color: bgWarn, borderColor: redColor, borderWidth: 0.7 });
+      let yText = yTop - 13;
+      boxLines.forEach((line, idx) => {
+        page.drawText(line, { x: MARGIN + 10, y: yText, size: 7.2, font, color: idx === 0 ? redColor : textColor });
+        yText -= lineH;
+      });
+      return yBox - 10;
+    };
+
+    const drawKeyValueTable = (
+      startPage: PDFPage,
+      startY: number,
+      rows: Array<{ label: string; value: string; highlight?: boolean }>,
+      footerLabel: string
+    ): { page: PDFPage; y: number } => {
+      let page = startPage;
+      let y = startY;
+      const labelW = 195;
+      const valueW = CONTENT_W - labelW;
+
+      for (const row of rows) {
+        const valueLines = wrapText(row.value, font, 8.3, valueW - 14);
+        const labelLines = wrapText(row.label, font, 8, labelW - 14);
+        const rowLines = Math.max(valueLines.length, labelLines.length, 1);
+        const rowH = Math.max(20, rowLines * 11 + 8);
+
+        if (y - rowH < 52) {
+          drawFooter(page, footerLabel);
+          page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+          y = drawHeader(page, 'Loan Agreement (Continued)', '대출 계약서 (계속)');
+        }
+
+        page.drawRectangle({
+          x: MARGIN,
+          y: y - rowH,
+          width: labelW,
+          height: rowH,
+          color: bgLight,
+          borderColor: borderGray,
+          borderWidth: 0.6,
+        });
+        page.drawRectangle({
+          x: MARGIN + labelW,
+          y: y - rowH,
+          width: valueW,
+          height: rowH,
+          borderColor: borderGray,
+          borderWidth: 0.6,
+        });
+
+        let ly = y - 12;
+        for (const line of labelLines) {
+          page.drawText(line, { x: MARGIN + 7, y: ly, size: 8, font, color: grayColor });
+          ly -= 11;
+        }
+        let vy = y - 12;
+        for (const line of valueLines) {
+          page.drawText(line, { x: MARGIN + labelW + 7, y: vy, size: 8.3, font, color: row.highlight ? primaryColor : textColor });
+          vy -= 11;
+        }
+
+        y -= rowH;
+      }
+
+      return { page, y };
+    };
+
+    const drawScheduleTable = (startPage: PDFPage, startY: number, items: ScheduleItem[], footerLabel: string): { page: PDFPage; y: number } => {
+      let page = startPage;
+      let y = startY;
+      const cols = [
+        { title: 'No. / 회차', x: MARGIN, w: 62 },
+        { title: 'Due Date / 납부일', x: MARGIN + 62, w: 120 },
+        { title: 'Principal / 원금', x: MARGIN + 182, w: 111 },
+        { title: 'Interest / 이자', x: MARGIN + 293, w: 111 },
+        { title: 'Total / 합계', x: MARGIN + 404, w: 111.28 },
+      ];
+
+      const drawTableHeader = () => {
+        page.drawRectangle({ x: MARGIN, y: y - 22, width: CONTENT_W, height: 22, color: primaryColor });
+        for (const c of cols) {
+          page.drawText(c.title, { x: c.x + 6, y: y - 14, size: 7.8, font, color: rgb(1, 1, 1) });
+        }
+        y -= 22;
+      };
+
+      if (items.length === 0) {
+        page.drawRectangle({ x: MARGIN, y: y - 24, width: CONTENT_W, height: 24, color: bgLight, borderColor: borderGray, borderWidth: 0.6 });
+        page.drawText(`Repayment Schedule / 상환 일정표: ${NOT_SPECIFIED}`, { x: MARGIN + 8, y: y - 15, size: 8.2, font, color: grayColor });
+        return { page, y: y - 32 };
+      }
+
+      const [colNo, colDue, colPrin, colInt, colTotal] = cols as [
+        { title: string; x: number; w: number },
+        { title: string; x: number; w: number },
+        { title: string; x: number; w: number },
+        { title: string; x: number; w: number },
+        { title: string; x: number; w: number },
+      ];
+
+      drawTableHeader();
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (!item) continue;
+        const rowH = 19;
+        if (y - rowH < 52) {
+          drawFooter(page, footerLabel);
+          page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+          y = drawHeader(page, 'Repayment Schedule (Continued)', '상환 일정표 (계속)');
+          drawTableHeader();
+        }
+        if (i % 2 === 1) {
+          page.drawRectangle({ x: MARGIN, y: y - rowH, width: CONTENT_W, height: rowH, color: bgLight });
+        }
+        page.drawRectangle({ x: MARGIN, y: y - rowH, width: CONTENT_W, height: rowH, borderColor: borderGray, borderWidth: 0.4 });
+        page.drawText(String(item.no), { x: colNo.x + 8, y: y - 13, size: 8, font, color: textColor });
+        page.drawText(item.dueDate, { x: colDue.x + 6, y: y - 13, size: 8, font, color: textColor });
+        page.drawText(formatPhp(item.principal), { x: colPrin.x + 6, y: y - 13, size: 7.8, font, color: textColor });
+        page.drawText(formatPhp(item.interest), { x: colInt.x + 6, y: y - 13, size: 7.8, font, color: textColor });
+        page.drawText(formatPhp(item.total), { x: colTotal.x + 6, y: y - 13, size: 7.8, font, color: primaryColor });
+        y -= rowH;
+      }
+
+      return { page, y: y - 10 };
+    };
+
+    // 6-1. 대출 계약서 (Loan Agreement) - 필수 14개 항목 모두 영문+한글 병기
+    if (docType === 'all' || docType === 'loan_agreement') {
+      let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      let y = drawHeader(page, 'Loan Agreement', '대출 계약서');
+
+      // 당사자 요약
+      page.drawRectangle({ x: MARGIN, y: y - 58, width: CONTENT_W, height: 58, color: bgLight, borderColor: borderGray, borderWidth: 0.8 });
+      page.drawText(`Lender / 대출자(채권자): ${lenderName}  |  Phone: ${lenderPhone}  |  GCash: ${lenderGcash}`, {
+        x: MARGIN + 10,
+        y: y - 18,
+        size: 8.5,
+        font,
+        color: textColor,
+      });
+      page.drawText(`Borrower / 채무자: ${borrowerName}  |  Phone: ${borrowerPhone}  |  GCash: ${borrowerGcash}`, {
+        x: MARGIN + 10,
+        y: y - 34,
+        size: 8.5,
+        font,
+        color: textColor,
+      });
+      page.drawText(`Terms Accepted At / 약정 동의 시각: ${termsAcceptedAt}  |  Description / 거래 내용: ${descriptionText}`, {
+        x: MARGIN + 10,
+        y: y - 49,
+        size: 7.8,
+        font,
+        color: grayColor,
+      });
+      y -= 68;
+
+      const contractRows = [
+        { label: '1. Principal Amount\n대출 원금', value: principalText, highlight: true },
+        { label: '2. Net Loan Proceeds\n실제 지급액 (처리비 차감 후)', value: `${netProceedsText} (Processing Fee / 처리비: ${processingFeeText})` },
+        { label: '3. Interest Rate (per annum %)\n이자율 (연 %)', value: interestRateText, highlight: true },
+        { label: '4. Total Interest\n총 이자액', value: totalInterestText },
+        { label: '5. Loan Term\n대출 기간', value: termDaysText },
+        { label: '6. Installment Amount\n상환 횟수 및 금액', value: `${installmentText}  |  Total Repayment / 총 상환액: ${totalRepayText}` },
+        { label: '7. Payment Due Date\n최종 상환 날짜 (상환 일정표 참조)', value: dueDateText, highlight: true },
+        { label: '8. Penalty Interest\n연체이자 (연 %)', value: penaltyInterestText },
+        { label: '9. Late Payment Fee\n연체료 (정액)', value: lateFeeText },
+        { label: '10. Prepayment Terms\n중도상환 조건', value: prepaymentText },
+        { label: '11. Default Terms\n채무불이행 조건', value: defaultTermsText },
+        { label: '12. Collection Terms\n채권 회수 조건', value: collectionTermsText },
+        { label: '13. Lender Signature\n대출자 서명', value: lenderSigImg ? `Signed / 서명 완료 (${lenderName})` : NOT_SPECIFIED },
+        { label: '14. Borrower Signature\n채무자 서명', value: borrowerSigImg ? `Signed / 서명 완료 (${borrowerName})` : NOT_SPECIFIED },
+      ];
+
+      const res = drawKeyValueTable(page, y, contractRows, 'Loan Agreement');
+      page = res.page;
+      y = res.y - 10;
+
+      // 상환 일정표 요약 포함
+      if (y < 140) {
+        drawFooter(page, 'Loan Agreement');
+        page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+        y = drawHeader(page, 'Loan Agreement - Schedule & Signatures', '대출 계약서 - 상환 일정표 및 서명');
+      }
+      page.drawText('Repayment Schedule Summary / 상환 일정표', { x: MARGIN, y: y - 4, size: 9.5, font, color: primaryColor });
+      const schedRes = drawScheduleTable(page, y - 14, schedule, 'Loan Agreement');
+      page = schedRes.page;
+      y = schedRes.y;
+
+      if (y < 210) {
+        drawFooter(page, 'Loan Agreement');
+        page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+        y = drawHeader(page, 'Loan Agreement - Legal Notice & Signatures', '대출 계약서 - 법규 안내 및 서명');
+      }
+      y = drawSecNotice(page, y);
+      drawSignatureSection(page, y);
+      drawFooter(page, 'Loan Agreement');
+    }
+
+    // 6-2. 차용증 (Promissory Note)
+    if (docType === 'all' || docType === 'promissory_note') {
+      const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      let y = drawHeader(page, 'Promissory Note', '차용증');
+
+      const noteParagraphs = [
+        `For value received, I, ${borrowerName} (Borrower / 채무자), unconditionally promise to pay to the order of ${lenderName} (Lender / 대출자), the Principal Amount of ${principalText}, together with agreed interest at ${interestRateText} (Total Interest / 총 이자액: ${totalInterestText}), making a Total Repayment of ${totalRepayText}.`,
+        `본인 ${borrowerName}(채무자)은 대출자 ${lenderName}로부터 대출 원금 ${principalText}을(를) 정히 차용하였으며, 약정 이자율 ${interestRateText}(총 이자액 ${totalInterestText})을(를) 포함하여 총 ${totalRepayText}을(를) 아래 조건에 따라 틀림없이 상환할 것을 약속합니다.`,
+      ];
+
+      for (const para of noteParagraphs) {
+        const lines = wrapText(para, font, 9, CONTENT_W - 16);
+        const boxH = lines.length * 14 + 14;
+        page.drawRectangle({ x: MARGIN, y: y - boxH, width: CONTENT_W, height: boxH, color: bgLight, borderColor: borderGray, borderWidth: 0.7 });
+        let ty = y - 15;
+        for (const line of lines) {
+          page.drawText(line, { x: MARGIN + 8, y: ty, size: 9, font, color: textColor });
+          ty -= 14;
+        }
+        y -= boxH + 10;
+      }
+
+      const noteRows = [
+        { label: 'Principal Amount / 대출 원금', value: principalText, highlight: true },
+        { label: 'Interest Rate / 이자율 (연 %)', value: interestRateText },
+        { label: 'Total Interest / 총 이자액', value: totalInterestText },
+        { label: 'Loan Term / 대출 기간', value: termDaysText },
+        { label: 'Installment Amount / 상환 횟수 및 금액', value: installmentText },
+        { label: 'Final Payment Due Date / 최종 만기일', value: dueDateText, highlight: true },
+        { label: 'Penalty Interest / 연체이자', value: penaltyInterestText },
+        { label: 'Late Payment Fee / 연체료', value: lateFeeText },
+        { label: 'Default & Collection Terms / 채무불이행·회수 조건', value: `${defaultTermsText} / ${collectionTermsText}` },
+      ];
+      const res = drawKeyValueTable(page, y, noteRows, 'Promissory Note');
+      y = drawSecNotice(res.page, res.y - 12);
+      drawSignatureSection(res.page, y);
+      drawFooter(res.page, 'Promissory Note');
+    }
+
+    // 6-3. 상환 일정표 (Repayment Schedule)
+    if (docType === 'all' || docType === 'repayment_schedule') {
+      let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      let y = drawHeader(page, 'Repayment Schedule', '상환 일정표');
+
+      page.drawRectangle({ x: MARGIN, y: y - 42, width: CONTENT_W, height: 42, color: bgLight, borderColor: borderGray, borderWidth: 0.8 });
+      page.drawText(`Principal / 원금: ${principalText}   |   Interest / 이자: ${totalInterestText} (${interestRateText})`, {
+        x: MARGIN + 10,
+        y: y - 16,
+        size: 8.5,
+        font,
+        color: textColor,
+      });
+      page.drawText(`Total Repayment / 총 상환액: ${totalRepayText}   |   Installments / 회차: ${installmentText}   |   Due / 만기: ${dueDateText}`, {
+        x: MARGIN + 10,
+        y: y - 32,
+        size: 8.2,
+        font,
+        color: primaryColor,
+      });
+      y -= 54;
+
+      const schedRes = drawScheduleTable(page, y, schedule, 'Repayment Schedule');
+      page = schedRes.page;
+      y = schedRes.y - 8;
+
+      if (y < 210) {
+        drawFooter(page, 'Repayment Schedule');
+        page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+        y = drawHeader(page, 'Repayment Schedule - Legal Notice & Signatures', '상환 일정표 - 법규 안내 및 서명');
+      }
+      y = drawSecNotice(page, y);
+      drawSignatureSection(page, y);
+      drawFooter(page, 'Repayment Schedule');
+    }
+
+    // 6-4. 대출금 수령 확인서 (Acknowledgment of Receipt)
+    if (docType === 'all' || docType === 'acknowledgment_of_receipt') {
+      const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      let y = drawHeader(page, 'Acknowledgment of Receipt', '대출금 수령 확인서');
+
+      const ackText =
+        `I, ${borrowerName} (Borrower / 채무자), hereby confirm and acknowledge that I have actually received the Net Loan Proceeds of ${netProceedsText} from ${lenderName} (Lender / 대출자) pursuant to the Loan Agreement identified above.\n\n` +
+        `본인 ${borrowerName}(채무자)은 위 대출 계약에 따라 대출자 ${lenderName}로부터 실제 지급액 ${netProceedsText}을(를) 이상 없이 수령하였음을 확인합니다.`;
+      const ackLines = wrapText(ackText, font, 9.2, CONTENT_W - 20);
+      const ackBoxH = ackLines.length * 14 + 20;
+      page.drawRectangle({ x: MARGIN, y: y - ackBoxH, width: CONTENT_W, height: ackBoxH, color: bgLight, borderColor: borderGray, borderWidth: 0.8 });
+      let ay = y - 16;
+      for (const line of ackLines) {
+        page.drawText(line, { x: MARGIN + 10, y: ay, size: 9.2, font, color: textColor });
+        ay -= 14;
+      }
+      y -= ackBoxH + 14;
+
+      const ackRows = [
+        { label: 'Principal Amount / 대출 원금', value: principalText },
+        { label: 'Processing Fee / 선공제 처리비', value: processingFeeText },
+        { label: 'Net Loan Proceeds / 실제 지급액', value: netProceedsText, highlight: true },
+        { label: 'Transfer Completed At / 송금 일시', value: transferredAt },
+        { label: 'Receipt Confirmed At / 수령 확인 일시', value: receivedAt },
+        { label: 'Payment Method / 지급·상환 수단', value: formatTextOrMissing(loanData.payment_method) },
+        { label: 'Payment Reference / 거래 참조 번호', value: formatTextOrMissing(loanData.payment_reference) },
+        { label: 'Lender GCash / 대출자 GCash', value: lenderGcash },
+        { label: 'Borrower GCash / 채무자 GCash', value: borrowerGcash },
+      ];
+      const res = drawKeyValueTable(page, y, ackRows, 'Acknowledgment of Receipt');
+      y = Math.max(res.y - 24, 150);
+      drawSignatureSection(res.page, y);
+      drawFooter(res.page, 'Acknowledgment of Receipt');
+    }
+
+    // 6-5. DB 저장 신원 증빙 사진 페이지 (body.photos는 완전히 무시)
+    const renderEvidencePage = async (titleEn: string, titleKo: string, personPhotos: Record<string, unknown> | null) => {
+      if (!personPhotos || typeof personPhotos !== 'object') return;
+      const keys = ['front1', 'back1', 'front2', 'back2', 'selfie'];
+      const hasAny = keys.some((k) => Boolean(personPhotos[k]));
+      if (!hasAny) return;
+
+      const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      let y = drawHeader(page, titleEn, titleKo);
+
+      const photoLabels: Record<string, string> = {
+        front1: 'ID FRONT 1 / 신분증 앞면 1',
+        back1: 'ID BACK 1 / 신분증 뒷면 1',
+        front2: 'ID FRONT 2 / 신분증 앞면 2',
+        back2: 'ID BACK 2 / 신분증 뒷면 2',
+        selfie: 'SELFIE / 본인 셀피',
+      };
+
+      const cardW = 160;
+      const cardH = 160;
+      const gap = 17;
+      let xPos = MARGIN;
+      let yPos = y - cardH - 8;
+
+      for (const key of keys) {
+        const img = await embedImageFromStorage(pdfDoc, personPhotos[key]);
+        if (!img) continue;
+
+        if (yPos < 50) {
+          drawFooter(page, titleEn);
+          break;
+        }
+        page.drawRectangle({ x: xPos, y: yPos, width: cardW, height: cardH, borderColor: borderGray, borderWidth: 1, color: bgLight });
+        page.drawImage(img, { x: xPos + 8, y: yPos + 28, width: cardW - 16, height: cardH - 38 });
+        page.drawText(photoLabels[key] || key, { x: xPos + 8, y: yPos + 10, size: 7.2, font, color: grayColor });
+
+        xPos += cardW + gap;
+        if (xPos + cardW > PAGE_W - MARGIN + 2) {
+          xPos = MARGIN;
+          yPos -= cardH + gap;
+        }
+      }
+      drawFooter(page, titleEn);
+    };
+
+    if ((docType === 'all' || docType === 'loan_agreement') && dbPhotos) {
+      if (dbPhotos.lender || dbPhotos.borrower) {
+        await renderEvidencePage('Lender Identity Evidence', '대출자 신원 증빙', dbPhotos.lender || null);
+        await renderEvidencePage('Borrower Identity Evidence', '채무자 신원 증빙', dbPhotos.borrower || null);
+      } else {
+        await renderEvidencePage('Identity Evidence', '신원 증빙 자료', dbPhotos);
       }
     }
 
-    // 4. PDF 최종 빌드 및 응답 스트림 전송
     const pdfBytes = await pdfDoc.save();
+    const safePrefix = docType === 'all' ? 'Agreement' : `MUtang_${docType}`;
     return new NextResponse(Buffer.from(pdfBytes), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename=Agreement_${id}.pdf`
-      }
+        'Content-Disposition': `attachment; filename="${safePrefix}_${id}.pdf"`,
+        'Cache-Control': 'no-store',
+      },
     });
-
-  } catch (error: any) {
-    console.error('Server PDF Generation Error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to generate PDF' }, { status: 500 });
+  } catch (error) {
+    console.error('[PDF API] Generation error:', error);
+    return NextResponse.json({ error: 'Failed to generate PDF' }, { status: 500 });
   }
 }

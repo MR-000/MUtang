@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -49,6 +49,362 @@ import { VerificationGuard } from '@/components/VerificationGuard';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { compressImage, checkImageQuality } from '@/lib/kyc';
+import {
+  ContractTermsForm,
+  EMPTY_CONTRACT_FORM,
+  contractFormToInput,
+  validateContractForm,
+  RequiredDocsPicker,
+  LoanDocumentsPanel,
+  ContractSummary,
+  type ContractFormValue,
+} from '@/components/loan';
+import {
+  computeContract,
+  sanitizeRequiredDocuments,
+  type DocType,
+} from '@/lib/loan-contract';
+
+type Lang = 'en' | 'tl' | 'ko' | 'zh' | 'ja';
+
+function pickLang(l: string | undefined): Lang {
+  return (['en', 'tl', 'ko', 'zh', 'ja'] as string[]).includes(l || '') ? (l as Lang) : 'en';
+}
+
+const LOAN_UI: Record<Lang, Record<string, string>> = {
+  en: {
+    termsAcceptLabel: 'I expressly agree in writing to the interest rate, penalty terms, and loan conditions above.',
+    termsAcceptRequired: 'Please check the written agreement box before signing.',
+    autoFeeNotice: 'Platform fee is automatically deducted once by the server when the loan is created (both lender and borrower), and refunded automatically if canceled before transfer.',
+    feeEstimatedLabel: 'Estimated Platform Fee (per party)',
+    feeCheckInsufficientNote: 'Your credit balance appears lower than the estimated fee. You can recharge first, or submit to check server validation.',
+    docsSectionTitle: 'Required Documents',
+    docsBorrowerNote: 'The lender can select required documents when finalizing the contract.',
+    docsRequiredCount: 'Docs',
+    contractDetailsBtn: 'Contract Details',
+    hideContractBtn: 'Hide Contract',
+    documentsBtn: 'Documents',
+    hideDocumentsBtn: 'Hide Docs',
+    docsPendingTransferNotice: 'All lender-required documents must be approved before confirming transfer. Please review them below.',
+    cancelContractBtn: 'Cancel Contract & Refund Fee',
+    cancelWaiting: 'Cancel available in',
+    minUnit: 'm',
+    secUnit: 's',
+    coinTxIdLabel: 'Transaction Hash (TxID)',
+    coinTxIdPlaceholder: 'Paste your Solana transaction signature / hash',
+    coinTxIdInvalid: 'Please enter a valid transaction hash (TxID, at least 16 characters).',
+    badImageType: 'Only JPG, PNG, or WEBP images are allowed.',
+    imageTooBig: 'Image size must be 10MB or smaller.',
+    viewReceipt: 'Open Receipt',
+    receiptLoading: 'Loading image...',
+    receiptUnavailable: 'Image unavailable',
+    trustScorePts: 'pts',
+    termDaysLabel: 'days',
+    installmentsLabel: 'installments',
+    searchRefreshed: 'Listings updated.',
+    termsLabel: 'Contract Terms',
+    finalConfirmDesc: 'The server will verify your credit balance and automatically deduct the platform fee when creating this contract. Canceling before transfer automatically refunds the fee.',
+    confirmAndCreate: 'Confirm & Create Contract',
+  },
+  tl: {
+    termsAcceptLabel: 'Malinaw akong sumasang-ayon nang nakasulat sa interes, multa, at mga kondisyon ng utang sa itaas.',
+    termsAcceptRequired: 'Pakilagyan ng check ang kasunduan bago pumirma.',
+    autoFeeNotice: 'Awtomatikong ibinabawas ng server ang platform fee nang isang beses sa paggawa ng loan (lender at borrower), at ibinabalik kung kinansela bago ang transfer.',
+    feeEstimatedLabel: 'Tinatayang Platform Fee (bawat panig)',
+    feeCheckInsufficientNote: 'Mukhang mas mababa ang credit balance mo kaysa sa fee. Maaari kang mag-recharge muna.',
+    docsSectionTitle: 'Mga Kinakailangang Dokumento',
+    docsBorrowerNote: 'Maaaring pumili ng dokumento ang lender sa paggawa ng kontrata.',
+    docsRequiredCount: 'Dokumento',
+    contractDetailsBtn: 'Detalye ng Kontrata',
+    hideContractBtn: 'Itago ang Kontrata',
+    documentsBtn: 'Mga Dokumento',
+    hideDocumentsBtn: 'Itago ang Dokumento',
+    docsPendingTransferNotice: 'Kailangang aprubahan muna ang lahat ng hiniling na dokumento bago kumpirmahin ang transfer.',
+    cancelContractBtn: 'Kanselahin at I-refund ang Fee',
+    cancelWaiting: 'Maaaring kanselahin sa loob ng',
+    minUnit: 'm',
+    secUnit: 's',
+    coinTxIdLabel: 'Transaction Hash (TxID)',
+    coinTxIdPlaceholder: 'I-paste ang Solana transaction signature / hash',
+    coinTxIdInvalid: 'Maglagay ng wastong TxID (hindi bababa sa 16 na karakter).',
+    badImageType: 'JPG, PNG, o WEBP lang ang pinapayagan.',
+    imageTooBig: 'Hindi dapat lumampas sa 10MB ang larawan.',
+    viewReceipt: 'Buksan ang Resibo',
+    receiptLoading: 'Nilo-load ang larawan...',
+    receiptUnavailable: 'Hindi makita ang larawan',
+    trustScorePts: 'pts',
+    termDaysLabel: 'araw',
+    installmentsLabel: 'hulog',
+    searchRefreshed: 'Na-update ang listahan.',
+    termsLabel: 'Mga Kondisyon ng Kontrata',
+    finalConfirmDesc: 'Susuriin ng server ang iyong credit balance at awtomatikong ibabawas ang fee pagkagawa ng kontrata. Ibabalik ito kung nakansela bago ang transfer.',
+    confirmAndCreate: 'Kumpirmahin at Gumawa',
+  },
+  ko: {
+    termsAcceptLabel: '위 이자율, 연체 조건 및 대출 계약 내용에 서면으로 명시 합의합니다.',
+    termsAcceptRequired: '서명 전에 서면 합의 체크박스를 선택해주세요.',
+    autoFeeNotice: '대출 생성 시 서버가 채권자·채무자 각각의 플랫폼 수수료를 1회 자동 차감하며, 송금 전 취소 시 자동 환불됩니다.',
+    feeEstimatedLabel: '예상 플랫폼 수수료 (당사자별)',
+    feeCheckInsufficientNote: '현재 크레딧 잔액이 예상 수수료보다 적어 보입니다. 먼저 충전하시거나 서버 확인을 진행할 수 있습니다.',
+    docsSectionTitle: '요구 서류 선택',
+    docsBorrowerNote: '채권자가 계약 체결 시 필요한 제출 서류를 선택할 수 있습니다.',
+    docsRequiredCount: '서류',
+    contractDetailsBtn: '계약 상세',
+    hideContractBtn: '계약 닫기',
+    documentsBtn: '요구 서류',
+    hideDocumentsBtn: '서류 닫기',
+    docsPendingTransferNotice: '채권자가 요구한 서류가 모두 승인되어야 송금 완료 처리가 가능합니다. 아래 서류 패널을 확인해주세요.',
+    cancelContractBtn: '거래 취소 및 수수료 자동 환불',
+    cancelWaiting: '취소 가능까지 대기',
+    minUnit: '분 ',
+    secUnit: '초',
+    coinTxIdLabel: '거래 해시 (TxID)',
+    coinTxIdPlaceholder: '솔라나 전송 트랜잭션 해시(TxID) 입력',
+    coinTxIdInvalid: '유효한 거래 해시(TxID)를 입력해주세요 (최소 16자).',
+    badImageType: 'JPG, PNG, WEBP 형식의 이미지만 업로드할 수 있습니다.',
+    imageTooBig: '이미지 크기는 10MB 이하여야 합니다.',
+    viewReceipt: '영수증 열기',
+    receiptLoading: '이미지 불러오는 중...',
+    receiptUnavailable: '이미지를 불러올 수 없음',
+    trustScorePts: '점',
+    termDaysLabel: '일',
+    installmentsLabel: '회 분할',
+    searchRefreshed: '목록을 새로고침했습니다.',
+    termsLabel: '계약 조건',
+    finalConfirmDesc: '계약을 생성하면 서버가 크레딧 잔액을 검증하고 수수료를 자동 차감합니다. 송금 전 취소 시 수수료는 자동 환불됩니다.',
+    confirmAndCreate: '확인 및 계약 생성',
+  },
+  zh: {
+    termsAcceptLabel: '本人以书面形式明确同意上述利率、逾期条款及贷款条件。',
+    termsAcceptRequired: '签名前请勾选书面同意选项。',
+    autoFeeNotice: '创建贷款时，服务器会自动向出借人和借款人各扣除一次平台手续费；转账前取消会自动退还。',
+    feeEstimatedLabel: '预计平台手续费（每方）',
+    feeCheckInsufficientNote: '当前积分余额似乎低于预计手续费，您可先充值或继续提交以服务器校验为准。',
+    docsSectionTitle: '所需文件',
+    docsBorrowerNote: '出借人可在签约时选择需要提交的文件。',
+    docsRequiredCount: '文件',
+    contractDetailsBtn: '合同详情',
+    hideContractBtn: '收起合同',
+    documentsBtn: '所需文件',
+    hideDocumentsBtn: '收起文件',
+    docsPendingTransferNotice: '必须先批准所有要求的文件，方可确认转账。请查看下方文件面板。',
+    cancelContractBtn: '取消交易并自动退费',
+    cancelWaiting: '可取消倒计时',
+    minUnit: '分',
+    secUnit: '秒',
+    coinTxIdLabel: '交易哈希 (TxID)',
+    coinTxIdPlaceholder: '粘贴 Solana 交易签名/哈希',
+    coinTxIdInvalid: '请输入有效的交易哈希（至少 16 个字符）。',
+    badImageType: '仅支持 JPG、PNG 或 WEBP 图片。',
+    imageTooBig: '图片大小不得超过 10MB。',
+    viewReceipt: '查看回执',
+    receiptLoading: '加载中...',
+    receiptUnavailable: '无法加载图片',
+    trustScorePts: '分',
+    termDaysLabel: '天',
+    installmentsLabel: '期',
+    searchRefreshed: '列表已刷新。',
+    termsLabel: '合同条款',
+    finalConfirmDesc: '创建合同时，服务器将校验积分余额并自动扣除手续费。转账前取消将自动退还。',
+    confirmAndCreate: '确认并创建合同',
+  },
+  ja: {
+    termsAcceptLabel: '上記の利率・延滞条件および貸付条件に書面で明示的に合意します。',
+    termsAcceptRequired: '署名前に書面合意のチェックボックスを選択してください。',
+    autoFeeNotice: 'ローン作成時にサーバーが貸主・借主それぞれから手数料を1回自動差し引きし、送金前のキャンセル時は自動返金されます。',
+    feeEstimatedLabel: '予想プラットフォーム手数料（各当事者）',
+    feeCheckInsufficientNote: '現在の残高が予想手数料を下回っている可能性があります。先にチャージするか、そのままサーバー検証へ進むことができます。',
+    docsSectionTitle: '必要書類',
+    docsBorrowerNote: '貸主は契約締結時に必要な書類を選択できます。',
+    docsRequiredCount: '書類',
+    contractDetailsBtn: '契約詳細',
+    hideContractBtn: '契約を閉じる',
+    documentsBtn: '必要書類',
+    hideDocumentsBtn: '書類を閉じる',
+    docsPendingTransferNotice: '要求された書類がすべて承認されるまで送金完了できません。下の書類パネルを確認してください。',
+    cancelContractBtn: '取引キャンセル・手数料返金',
+    cancelWaiting: 'キャンセル可能まで',
+    minUnit: '分',
+    secUnit: '秒',
+    coinTxIdLabel: 'トランザクションハッシュ (TxID)',
+    coinTxIdPlaceholder: 'Solana の TxID を入力',
+    coinTxIdInvalid: '有効な TxID を入力してください（16文字以上）。',
+    badImageType: 'JPG、PNG、WEBP 形式のみ対応しています。',
+    imageTooBig: '画像サイズは 10MB 以下にしてください。',
+    viewReceipt: '領収書を開く',
+    receiptLoading: '読み込み中...',
+    receiptUnavailable: '画像を表示できません',
+    trustScorePts: '点',
+    termDaysLabel: '日',
+    installmentsLabel: '回分割',
+    searchRefreshed: '一覧を更新しました。',
+    termsLabel: '契約条件',
+    finalConfirmDesc: '契約作成時にサーバーが残高を確認し、手数料を自動差し引きします。送金前のキャンセルで自動返金されます。',
+    confirmAndCreate: '確認して契約作成',
+  },
+};
+
+// 서명 URL 메모리 캐시 (9분간 재사용하여 중복 API 호출 방지)
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+function extractStoragePath(bucket: string, pathOrUrl: string): { isPublic: boolean; path: string } {
+  if (pathOrUrl.startsWith('http')) {
+    if (pathOrUrl.includes('/object/public/profile-assets/')) {
+      return { isPublic: true, path: pathOrUrl };
+    }
+    const marker = `/${bucket}/`;
+    if (pathOrUrl.includes(marker)) {
+      const rest = pathOrUrl.split(marker)[1]?.split('?')[0] || '';
+      if (rest) return { isPublic: false, path: decodeURIComponent(rest) };
+    }
+    return { isPublic: true, path: pathOrUrl };
+  }
+  return { isPublic: false, path: pathOrUrl };
+}
+
+async function fetchSignedStorageUrl(bucket: string, pathOrUrl: string): Promise<string | null> {
+  const { isPublic, path } = extractStoragePath(bucket, pathOrUrl);
+  if (isPublic) return path;
+
+  const cacheKey = `${bucket}:${path}`;
+  const cached = signedUrlCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.url;
+  }
+
+  try {
+    const res = await bffPost<{ url?: string }>('/api/bff/storage/sign', { bucket, path });
+    if (res?.url) {
+      signedUrlCache.set(cacheKey, { url: res.url, expiresAt: Date.now() + 9 * 60 * 1000 });
+      return res.url;
+    }
+  } catch {
+    // 전환기 폴백
+    try {
+      const { data } = await supabase.storage.from(bucket).createSignedUrl(path, 600);
+      if (data?.signedUrl) {
+        signedUrlCache.set(cacheKey, { url: data.signedUrl, expiresAt: Date.now() + 9 * 60 * 1000 });
+        return data.signedUrl;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function SignedImage({
+  bucket,
+  pathOrUrl,
+  alt,
+  className,
+  openOnClick = false,
+  fallbackText,
+}: {
+  bucket: string;
+  pathOrUrl: string;
+  alt: string;
+  className?: string;
+  openOnClick?: boolean;
+  fallbackText?: string;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    fetchSignedStorageUrl(bucket, pathOrUrl).then((res) => {
+      if (!active) return;
+      if (res) setUrl(res);
+      else setFailed(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [bucket, pathOrUrl]);
+
+  if (failed) {
+    return (
+      <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-400 p-2 text-center">
+        {fallbackText || '-'}
+      </div>
+    );
+  }
+  if (!url) {
+    return <div className="w-full h-full animate-pulse bg-slate-200 dark:bg-slate-800" />;
+  }
+  return (
+    <img
+      src={url}
+      alt={alt}
+      className={className}
+      onClick={openOnClick ? () => window.open(url, '_blank', 'noopener,noreferrer') : undefined}
+    />
+  );
+}
+
+// 1초 타이머를 전체 페이지에서 분리한 독립 카운트다운 버튼 (저사양 기기 최적화)
+function CancelCountdownButton({
+  signedAtMs,
+  disabled,
+  onCancel,
+  labelReady,
+  labelWaiting,
+  minUnit,
+  secUnit,
+}: {
+  signedAtMs: number;
+  disabled: boolean;
+  onCancel: () => void;
+  labelReady: string;
+  labelWaiting: string;
+  minUnit: string;
+  secUnit: string;
+}) {
+  const calcRemaining = () =>
+    signedAtMs ? Math.max(0, 10 * 60 * 1000 - (Date.now() - signedAtMs)) : 0;
+
+  const [remainingMs, setRemainingMs] = useState<number>(calcRemaining);
+
+  useEffect(() => {
+    const next = calcRemaining();
+    setRemainingMs(next);
+    if (next <= 0) return;
+
+    const id = setInterval(() => {
+      const r = calcRemaining();
+      setRemainingMs(r);
+      if (r <= 0) clearInterval(id);
+    }, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedAtMs]);
+
+  const isEnabled = remainingMs <= 0 && !disabled;
+  const mins = Math.floor(remainingMs / 60000);
+  const secs = Math.floor((remainingMs % 60000) / 1000);
+
+  return (
+    <Button
+      type="button"
+      onClick={onCancel}
+      disabled={!isEnabled}
+      className={`w-full h-11 rounded-xl font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 ${
+        isEnabled
+          ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+          : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+      }`}
+    >
+      <XCircle className="w-4 h-4" />
+      <span>
+        {remainingMs <= 0
+          ? labelReady
+          : `${labelWaiting} (${mins}${minUnit}${secs}${secUnit})`}
+      </span>
+    </Button>
+  );
+}
 
 interface Debt {
   id: string;
@@ -75,6 +431,15 @@ interface MatchingRequest {
   description?: string;
   due_date?: string;
   overdue_policy?: string;
+  term_days?: number | null;
+  installment_count?: number | null;
+  processing_fee?: number | null;
+  penalty_interest_rate?: number | null;
+  late_fee?: number | null;
+  prepayment_terms?: string | null;
+  default_terms?: string | null;
+  collection_terms?: string | null;
+  required_documents?: DocType[] | null;
   poster_profile?: {
     full_name: string;
     tier: string;
@@ -174,17 +539,13 @@ const getSmartTranslatedText = (text: string | null | undefined, t: any): string
 
 export default function Transactions() {
   const { user, profile, t, language } = useAuth();
+  const L = LOAN_UI[pickLang(language)];
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
-  const [now, setNow] = useState(Date.now());
   const [activeTab, setActiveTab] = useState<'marketplace' | 'history'>('marketplace');
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfPreviewUrlRef = useRef<string | null>(null);
+  const proofPreviewRef = useRef<string | null>(null);
   const [feeRate, setFeeRate] = useState<number>(0.01);
   const [matchingType, setMatchingType] = useState<'borrower' | 'lender'>('borrower');
   const [searchQuery, setSearchQuery] = useState('');
@@ -203,6 +564,18 @@ export default function Transactions() {
 
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
+
+  // unmount 시 모든 생성된 blob URL 정리
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrlRef.current?.startsWith('blob:')) {
+        URL.revokeObjectURL(pdfPreviewUrlRef.current);
+      }
+      if (proofPreviewRef.current?.startsWith('blob:')) {
+        URL.revokeObjectURL(proofPreviewRef.current);
+      }
+    };
+  }, []);
 
   const handleDownloadContractPDF = async (loan: any, isPreview: boolean = false) => {
     if (!loan) return;
@@ -313,7 +686,11 @@ export default function Transactions() {
       const pdfBlob = await response.blob();
       
       if (isPreview) {
+        if (pdfPreviewUrlRef.current?.startsWith('blob:')) {
+          URL.revokeObjectURL(pdfPreviewUrlRef.current);
+        }
         const url = URL.createObjectURL(pdfBlob);
+        pdfPreviewUrlRef.current = url;
         setPdfPreviewUrl(url);
         setIsPdfPreviewOpen(true);
         toast.success(t('pdf_preview_ready') || 'PDF 미리보기가 준비되었습니다.');
@@ -362,6 +739,9 @@ export default function Transactions() {
   const [overduePolicy, setOverduePolicy] = useState('overdue_policy_3');
   const [policyType, setPolicyType] = useState('overdue_policy_3');
   const [customPolicy, setCustomPolicy] = useState('');
+  const [contractForm, setContractForm] = useState<ContractFormValue>(EMPTY_CONTRACT_FORM);
+  const [requiredDocs, setRequiredDocs] = useState<DocType[]>([]);
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [lenderSignature, setLenderSignature] = useState<string | null>(null);
   const [borrowerSignature, setBorrowerSignature] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -385,6 +765,7 @@ export default function Transactions() {
   const [paymentMethod, setPaymentMethod] = useState<'gcash' | 'coin'>('gcash');
   const [walletAddress, setWalletAddress] = useState('');
   const [coinType, setCoinType] = useState<'usdt' | 'usdc'>('usdt');
+  const [coinTxId, setCoinTxId] = useState('');
 
   // Flexible Due Date State
   const [dueDateType, setDueDateType] = useState<'fixed' | 'period'>('period');
@@ -417,10 +798,20 @@ export default function Transactions() {
   const [cameraMode, setCameraMode] = useState<'id' | 'selfie'>('id');
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
 
-  // Expanded Evidence UI States
+  // Expanded Evidence / Contract / Documents UI States
   const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({});
+  const [expandedContract, setExpandedContract] = useState<Record<string, boolean>>({});
+  const [expandedDocs, setExpandedDocs] = useState<Record<string, boolean>>({});
+  const [docsAttention, setDocsAttention] = useState<Record<string, boolean>>({});
   const toggleEvidence = (loanId: string) => {
     setExpandedEvidence(prev => ({ ...prev, [loanId]: !prev[loanId] }));
+  };
+  const toggleContract = (loanId: string) => {
+    setExpandedContract(prev => ({ ...prev, [loanId]: !prev[loanId] }));
+  };
+  const toggleDocs = (loanId: string) => {
+    setExpandedDocs(prev => ({ ...prev, [loanId]: !prev[loanId] }));
+    setDocsAttention(prev => ({ ...prev, [loanId]: false }));
   };
 
   const processCapturedPhoto = async (id: string, file: File, preview: string) => {
@@ -437,29 +828,10 @@ export default function Transactions() {
         return;
       }
 
-      // 2. 실시간 스토리지 업로드
+      // 2. 비공개 버킷(id-verification) 본인 폴더 업로드
       const bucket = 'id-verification';
       const fileExt = 'jpg';
-      const fileName = `${user?.id}-${Date.now()}-${id}.${fileExt}`;
-      
-      // 구형 이미지 클린업 (용량 보호)
-      try {
-        const { data: fileList, error: listError } = await supabase.storage
-          .from(bucket)
-          .list('');
-          
-        if (!listError && fileList) {
-          const filesToDelete = fileList
-            .filter(f => f.name.startsWith(`${user?.id}`) && f.name.includes(`-${id}.`))
-            .map(f => f.name);
-            
-          if (filesToDelete.length > 0) {
-            await supabase.storage.from(bucket).remove(filesToDelete);
-          }
-        }
-      } catch (cleanupError) {
-        console.warn('Storage cleanup warn:', cleanupError);
-      }
+      const fileName = `${user?.id}/${Date.now()}-${id}.${fileExt}`;
 
       const { error: uploadError } = await supabase.storage
         .from(bucket)
@@ -469,12 +841,10 @@ export default function Transactions() {
         console.error(`[processCapturedPhoto] Upload FAILED:`, uploadError);
         throw uploadError;
       }
-      // 3. 업로드 완료 후 Public URL 획득
-      const { data: { publicUrl } } = supabase.storage.from(bucket).getPublicUrl(fileName);
-
+      // 3. 비공개 버킷 경로 저장 (표시 시 /api/bff/storage/sign 으로 서명 URL 발급)
       setIdPhotos(prev => ({
         ...prev,
-        [id]: { file, preview, publicUrl }
+        [id]: { file, preview, publicUrl: fileName }
       }));
 
       toast.success(t('upload_proof_success') || '업로드 및 임시 제출 완료!');
@@ -519,6 +889,26 @@ export default function Transactions() {
     }
   };
 
+  const buildContractFormFromRequest = (req: MatchingRequest): ContractFormValue => {
+    const derivedTermDays = req.term_days
+      ? String(req.term_days)
+      : req.due_date
+        ? String(Math.max(1, Math.round((new Date(req.due_date).getTime() - Date.now()) / 86400000)))
+        : '30';
+    return {
+      principal: req.amount !== undefined && req.amount !== null ? String(req.amount) : '',
+      annualRate: req.interest_rate !== undefined && req.interest_rate !== null ? String(Math.min(6, Number(req.interest_rate))) : '0',
+      termDays: derivedTermDays,
+      installmentCount: req.installment_count ? String(req.installment_count) : '1',
+      processingFee: req.processing_fee !== undefined && req.processing_fee !== null ? String(req.processing_fee) : '0',
+      penaltyRate: req.penalty_interest_rate !== undefined && req.penalty_interest_rate !== null ? String(Math.min(6, Number(req.penalty_interest_rate))) : '0',
+      lateFee: req.late_fee !== undefined && req.late_fee !== null ? String(req.late_fee) : '0',
+      prepaymentTerms: req.prepayment_terms || EMPTY_CONTRACT_FORM.prepaymentTerms,
+      defaultTerms: req.default_terms || EMPTY_CONTRACT_FORM.defaultTerms,
+      collectionTerms: req.collection_terms || EMPTY_CONTRACT_FORM.collectionTerms,
+    };
+  };
+
   const resetTransactionForm = () => {
     setAmount('');
     setDescription('');
@@ -527,6 +917,9 @@ export default function Transactions() {
     setOverduePolicy('overdue_policy_3');
     setPolicyType('overdue_policy_3');
     setCustomPolicy('');
+    setContractForm(EMPTY_CONTRACT_FORM);
+    setRequiredDocs([]);
+    setTermsAccepted(false);
     setLenderSignature(null);
     setBorrowerSignature(null);
     setTxStep(1);
@@ -541,9 +934,15 @@ export default function Transactions() {
     });
     setDueDateType('period');
     setIsAdjustable(false);
+    setIsEditMode(false);
+    setEditingPostId(null);
   };
 
   const resetGCashPaymentForm = () => {
+    if (proofPreviewRef.current?.startsWith('blob:')) {
+      URL.revokeObjectURL(proofPreviewRef.current);
+      proofPreviewRef.current = null;
+    }
     setProofFile(null);
     setProofPreview(null);
     setGcashReference('');
@@ -553,12 +952,15 @@ export default function Transactions() {
     setPaymentMethod('gcash');
     setWalletAddress('');
     setCoinType('usdt');
+    setCoinTxId('');
   };
 
   const handleEditPost = (req: MatchingRequest) => {
     setAmount(req.amount.toString());
     setInterestRate((req.interest_rate || 0).toString());
-    
+    setContractForm(buildContractFormFromRequest(req));
+    setRequiredDocs(sanitizeRequiredDocuments(req.required_documents));
+
     let cleanDesc = req.description || '';
     const prefixMatch = cleanDesc.match(/^(\[[^\]]+\])\s*(.*)$/);
     if (prefixMatch) {
@@ -566,35 +968,17 @@ export default function Transactions() {
     }
     setDescription(cleanDesc);
 
-    const rawPolicy = req.overdue_policy || 'overdue_policy_3';
-    const hardcodedMap: Record<string, string> = {
-      "기한 내 미납 시 일일 1%의 연체료 지불을 약속합니다.": "overdue_policy_1",
-      "연체 시 일일 0.8%의 연체료가 부과됨에 동의합니다.": "overdue_policy_2",
-      "연체 시 필리핀 법정 지연이자율 연 6% 이하 부과": "overdue_policy_3",
-      "연체 시 매일 1% 연체료 부과": "overdue_policy_4",
-      "연체 시 연 5% 지연이자율 적용": "overdue_policy_5",
-      "연체 시 연 24% 법정 지연손해금 적용": "overdue_policy_6"
-    };
-
-    let policyKey = rawPolicy;
-    if (hardcodedMap[rawPolicy]) {
-      policyKey = hardcodedMap[rawPolicy];
-    }
-
-    setOverduePolicy(policyKey);
-
-    if (['overdue_policy_3', 'overdue_policy_5', 'overdue_policy_6'].includes(policyKey)) {
-      setPolicyType(policyKey);
-      setCustomPolicy('');
-    } else {
-      setPolicyType('custom');
-      setCustomPolicy(policyKey);
-    }
+    const safePolicy = ['overdue_policy_3', 'overdue_policy_5'].includes(req.overdue_policy || '')
+      ? req.overdue_policy!
+      : 'overdue_policy_3';
+    setOverduePolicy(safePolicy);
+    setPolicyType(safePolicy);
+    setCustomPolicy('');
 
     setDueDate(req.due_date || '');
     setIsEditMode(true);
     setEditingPostId(req.id);
-    setMatchingType(req.type as 'borrower' | 'lender');
+    setMatchingType(req.type === 'lender' ? 'lender' : 'borrower');
     setIsPostModalOpen(true);
   };
 
@@ -629,36 +1013,28 @@ export default function Transactions() {
     }
   };
 
-  const handleStartTransaction = (req: MatchingRequest) => {
+  const handleStartTransaction = (req: MatchingRequest, explicitRole?: 'lender' | 'borrower') => {
+    // 공고 유형 또는 명시적 role 파라미터에 따라 거래 당사자 역할 자동 동기화
+    if (explicitRole === 'lender') {
+      setMatchingType('borrower');
+    } else if (explicitRole === 'borrower') {
+      setMatchingType('lender');
+    } else if (req.borrower_id && !req.lender_id) {
+      setMatchingType('borrower'); // 차주 요청 글 -> 나는 채권자
+    } else if (req.lender_id && !req.borrower_id) {
+      setMatchingType('lender'); // 채권자 제안 글 -> 나는 차주
+    }
+
     setSelectedRequest(req);
-    setAmount(req.amount.toString());
-    setInterestRate((req.interest_rate || 0).toString());
-    
-    const rawPolicy = req.overdue_policy || 'overdue_policy_3';
-    const hardcodedMap: Record<string, string> = {
-      "기한 내 미납 시 일일 1%의 연체료 지불을 약속합니다.": "overdue_policy_1",
-      "연체 시 일일 0.8%의 연체료가 부과됨에 동의합니다.": "overdue_policy_2",
-      "연체 시 필리핀 법정 지연이자율 연 6% 이하 부과": "overdue_policy_3",
-      "연체 시 매일 1% 연체료 부과": "overdue_policy_4",
-      "기한 내 미납 시 일일 1% 연체료 지불을 약속합니다.": "overdue_policy_1",
-      "연체 시 연 5% 지연이자율 적용": "overdue_policy_5",
-      "연체 시 연 24% 법정 지연손해금 적용": "overdue_policy_6"
-    };
-
-    let policyKey = rawPolicy;
-    if (hardcodedMap[rawPolicy]) {
-      policyKey = hardcodedMap[rawPolicy];
-    }
-
-    setOverduePolicy(policyKey);
-
-    if (['overdue_policy_3', 'overdue_policy_4', 'overdue_policy_5', 'overdue_policy_6'].includes(policyKey)) {
-      setPolicyType(policyKey);
-      setCustomPolicy('');
-    } else {
-      setPolicyType('custom');
-      setCustomPolicy(policyKey);
-    }
+    const formVal = buildContractFormFromRequest(req);
+    setContractForm(formVal);
+    setRequiredDocs(sanitizeRequiredDocuments(req.required_documents));
+    setTermsAccepted(false);
+    setAmount(formVal.principal);
+    setInterestRate(formVal.annualRate);
+    setOverduePolicy('overdue_policy_3');
+    setPolicyType('overdue_policy_3');
+    setCustomPolicy('');
 
     setDescription(getSmartTranslatedText(req.description, t) || '');
     setDueDate(req.due_date || '');
@@ -667,111 +1043,53 @@ export default function Transactions() {
   };
 
   const handleCreatePost = async () => {
-    if (!amount) {
-      toast.error(t('toast_enter_amount'));
+    const check = validateContractForm(contractForm, language);
+    if (!check.ok) {
+      toast.error(check.message || t('complete_all_fields'));
       return;
     }
-    
+
     setIsSubmitting(true);
     try {
-      const parsedAmount = parseFloat(amount);
-      const parsedInterest = parseFloat(interestRate || '0');
-      
-      if (parsedInterest > 6) {
-        toast.error(t('toast_interest_limit'));
-        setIsSubmitting(false);
-        return;
-      }
-
-      // 연체약정 미납 규정 법적 이율 연 6% 준수 여부 이중 보안 검증
-      if (policyType === 'custom') {
-        const overdueRegex = /(\d+(?:\.\d+)?)\s*(?:%|percent|퍼센트|이자|연체)/gi;
-        let isOverdueViolated = false;
-        let match;
-        while ((match = overdueRegex.exec(overduePolicy || '')) !== null) {
-          const val = parseFloat(match[1]!);
-          if (val > 6) {
-            isOverdueViolated = true;
-            break;
-          }
-        }
-        if (isOverdueViolated) {
-          toast.error(t('toast_overdue_rate_violation'));
-          setIsSubmitting(false);
-          return;
-        }
-      }
-      
+      const input = contractFormToInput(contractForm);
+      const computed = computeContract(input);
       const isBorrower = matchingType === 'borrower';
-      
-      let calculatedDueDate = null as string | null;
-      let durationText = '';
 
-      // period 방식에 따른 다국어 텍스트 처리
-      if (dueDateType === 'fixed') {
-        calculatedDueDate = dueDate || null;
-      } else {
-        let daysToAdd = 30; // 기본값 30일 (1개월)
-        if (periodValue === 'custom') {
-          const customDays = parseInt(customPeriodDays || '30', 10);
-          daysToAdd = isNaN(customDays) || customDays <= 0 ? 30 : customDays;
-          durationText = `${daysToAdd}일`;
-        } else {
-          const pVal = parseInt(periodValue, 10);
-          daysToAdd = isNaN(pVal) ? 30 : pVal;
-          if (periodValue === '30') durationText = `1개월`;
-          else if (periodValue === '60') durationText = `2개월`;
-          else if (periodValue === '90') durationText = `3개월`;
-          else durationText = `${daysToAdd}일`;
-        }
-
-        // 오늘 기준으로 일수 더하기
-        const targetDate = new Date();
-        targetDate.setDate(targetDate.getDate() + daysToAdd);
-        calculatedDueDate = targetDate.toISOString().split('T')[0] ?? null; // YYYY-MM-DD 포맷
-      }
-
-      // 설명 문구에 기일 정보 및 조정 가능 옵션을 접두어로 조립 (다국어화 반영)
       let finalDescription = description || '';
-      let badgePrefix = '';
-      if (dueDateType === 'period') {
-        const dueText = '만기';
-        const insideText = '이내';
-        const adjustText = '기일 조정 가능';
-        badgePrefix = `[${dueText}: ${durationText} ${insideText}`;
-        if (isAdjustable) {
-          badgePrefix += ` / ${adjustText}`;
-        }
-        badgePrefix += '] ';
-      } else {
-        if (isAdjustable) {
-          const adjustText = '기일 조정 가능';
-          badgePrefix = `[${adjustText}] `;
-        }
+      if (isAdjustable) {
+        finalDescription = `[기일 조정 가능] ${finalDescription}`;
       }
-      
-      finalDescription = badgePrefix + finalDescription;
+
+      const payload = {
+        amount: computed.principalAmount,
+        interest_rate: computed.interestRate,
+        principal: computed.principalAmount,
+        annual_rate: computed.interestRate,
+        term_days: computed.termDays,
+        installment_count: computed.installmentCount,
+        processing_fee: computed.processingFee,
+        penalty_interest_rate: computed.penaltyInterestRate,
+        late_fee: computed.lateFee,
+        prepayment_terms: contractForm.prepaymentTerms,
+        default_terms: contractForm.defaultTerms,
+        collection_terms: contractForm.collectionTerms,
+        required_documents: isBorrower ? [] : sanitizeRequiredDocuments(requiredDocs),
+        description: finalDescription || null,
+        due_date: computed.dueDate,
+        overdue_policy: `Penalty ${computed.penaltyInterestRate}% APR / Late fee PHP ${computed.lateFee}`,
+        type: matchingType,
+      };
 
       if (isEditMode && editingPostId) {
         await bffPost('/api/bff/marketplace', {
           action: 'update',
           id: editingPostId,
-          amount: parsedAmount,
-          interest_rate: parsedInterest,
-          description: finalDescription || null,
-          due_date: calculatedDueDate,
-          overdue_policy: overduePolicy || null,
-          type: matchingType,
+          ...payload,
         });
       } else {
         await bffPost('/api/bff/marketplace', {
           action: 'create',
-          amount: parsedAmount,
-          interest_rate: parsedInterest,
-          description: finalDescription || null,
-          due_date: calculatedDueDate,
-          overdue_policy: overduePolicy || null,
-          type: matchingType,
+          ...payload,
           borrower_id: isBorrower ? user?.id : null,
           lender_id: !isBorrower ? user?.id : null,
         });
@@ -790,7 +1108,16 @@ export default function Transactions() {
   };
 
   const handleCreateTransaction = async () => {
-    if (!amount || (isUserLender ? !lenderSignature : !borrowerSignature)) {
+    const check = validateContractForm(contractForm, language);
+    if (!check.ok) {
+      toast.error(check.message || t('complete_all_fields'));
+      return;
+    }
+    if (!termsAccepted) {
+      toast.error(L.termsAcceptRequired);
+      return;
+    }
+    if (isUserLender ? !lenderSignature : !borrowerSignature) {
       toast.error(t('complete_all_fields'));
       return;
     }
@@ -805,28 +1132,18 @@ export default function Transactions() {
       toast.error(t('security_warning_duplicate_front'), { duration: 6000 });
       return;
     }
-
     if (back1Url && back2Url && back1Url === back2Url) {
       toast.error(t('security_warning_duplicate_back'), { duration: 6000 });
       return;
     }
-    
+
     setIsSubmitting(true);
     setIsUploadingPhotos(true);
 
-    // 0. Platform fee credit deduction (atomic RPC)
-    const transactionFee = parseFloat(amount) * feeRate;
-    const currentCredit = profile?.credit ? parseFloat(profile.credit.toString()) : 0;
-    if (currentCredit < transactionFee) {
-      toast.error(t('credit_deduction_insufficient'));
-      setIsSubmitting(false);
-      setIsUploadingPhotos(false);
-      return;
-    }
-    await bffPost('/api/bff/credit', { action: 'deduct', user_id: user?.id, amount: transactionFee, loan_id: null });
-
     try {
-      // 1. Upload ID Photos (사전 즉시 업로드된 이미지 URL 참조)
+      const computed = computeContract(contractFormToInput(contractForm));
+
+      // 1. 사전 업로드된 비공개 스토리지 경로 수집
       const uploadedUrls: Record<string, string> = {};
       for (const [key, photo] of Object.entries(idPhotos)) {
         if (photo.publicUrl) {
@@ -835,54 +1152,74 @@ export default function Transactions() {
       }
       setIsUploadingPhotos(false);
 
-      // 2. Update matching request status
-      await bffPost('/api/bff/marketplace', { action: 'complete', id: selectedRequest?.id });
-
-      // 3. Create actual loan record
+      // 2. 대출 계약 생성 (수수료 차감은 DB 트리거가 1회 자동 처리; 잔액 부족 시 서버 에러 메시지를 그대로 표시)
       await bffPost('/api/bff/loans', {
         action: 'create',
         lender_id: isUserLender ? user?.id : selectedRequest?.lender_id,
         borrower_id: isUserLender ? selectedRequest?.borrower_id : user?.id,
-        amount: parseFloat(amount),
-        repay_amount: parseFloat(amount) * (1 + parseFloat(interestRate || '0') / 100),
-        description: `${description || t('matching_marketplace')} (이율: ${interestRate}%, 연체규정: ${overduePolicy})`,
-        due_date: dueDate || null,
+        matching_request_id: selectedRequest?.id || undefined,
+        principal: computed.principalAmount,
+        annual_rate: computed.interestRate,
+        term_days: computed.termDays,
+        installment_count: computed.installmentCount,
+        processing_fee: computed.processingFee,
+        penalty_interest_rate: computed.penaltyInterestRate,
+        late_fee: computed.lateFee,
+        prepayment_terms: contractForm.prepaymentTerms,
+        default_terms: contractForm.defaultTerms,
+        collection_terms: contractForm.collectionTerms,
+        required_documents: sanitizeRequiredDocuments(requiredDocs),
+        amount: computed.principalAmount,
+        repay_amount: computed.totalRepayment,
+        due_date: computed.dueDate,
+        description: description || t('matching_marketplace'),
         signature_data: JSON.stringify({
           lender: isUserLender ? lenderSignature : null,
-          borrower: !isUserLender ? borrowerSignature : null
+          borrower: !isUserLender ? borrowerSignature : null,
         }),
-        verification_evidence: { 
+        verification_evidence: {
           timestamp: new Date().toISOString(),
           method: 'Mobile Identity Capture',
           id_count: 2,
           photos_captured: Object.keys(uploadedUrls).length,
           photos: {
             lender: isUserLender ? uploadedUrls : null,
-            borrower: !isUserLender ? uploadedUrls : null
+            borrower: !isUserLender ? uploadedUrls : null,
           },
-          interest_rate: parseFloat(interestRate || '0'),
-          overdue_policy: overduePolicy,
-          fee_payer_id: user?.id,
-          fee_deducted_at: new Date().toISOString(),
-          platform_fee: transactionFee
+          interest_rate: computed.interestRate,
+          penalty_interest_rate: computed.penaltyInterestRate,
+          late_fee: computed.lateFee,
+          terms_accepted_at: new Date().toISOString(),
         },
       });
-      
-      toast.success(t('post_created') + ' (상대방 서약 대기 상태)');
+
+      // 3. 대출 생성 성공 후 공고 완료 처리 (서버에서 이미 처리했을 수 있으므로 오류는 경고만)
+      if (selectedRequest?.id) {
+        try {
+          await bffPost('/api/bff/marketplace', { action: 'complete', id: selectedRequest.id });
+        } catch (mErr) {
+          console.warn('Marketplace complete post-hook:', mErr);
+        }
+      }
+
+      toast.success(t('post_created'));
       setIsTransactionOpen(false);
       resetTransactionForm();
       setActiveTab('history');
       fetchLoans();
     } catch (error: any) {
-      toast.error(error.message || t('error_occurred'));
+      // DB 크레딧 부족 예외 메시지 등 서버 메시지를 그대로 표시
+      toast.error(error?.message || t('error_occurred'), { duration: 6000 });
     } finally {
       setIsSubmitting(false);
+      setIsUploadingPhotos(false);
     }
   };
 
   const handleOpenPartnerSignModal = (loan: any) => {
     setPartnerSignLoan(loan);
     setPartnerStep(1);
+    setTermsAccepted(false);
     setIdPhotos({
       front1: { file: null, preview: null, publicUrl: null },
       back1: { file: null, preview: null, publicUrl: null },
@@ -897,6 +1234,11 @@ export default function Transactions() {
 
   const handleCompletePartnerSign = async () => {
     if (!partnerSignLoan || !user?.id) return;
+
+    if (!termsAccepted) {
+      toast.error(L.termsAcceptRequired);
+      return;
+    }
 
     const isLender = partnerSignLoan.lender_id === user.id;
     
@@ -1011,11 +1353,16 @@ export default function Transactions() {
         status: 'waiting_receipt',
         verification_evidence: evidence,
       });
+      setDocsAttention(prev => ({ ...prev, [loan.id]: false }));
       toast.success(t('transfer_completed_label') || '송금 완료 처리되었습니다.');
       fetchLoans();
     } catch (err: any) {
       console.error(err);
-      toast.error(err.message || t('error_occurred'));
+      const msg = err?.message || t('error_occurred');
+      toast.error(msg, { duration: 6000 });
+      // 서류 미승인 등으로 거절된 경우 서류 패널 자동 펼침 및 안내 표시
+      setExpandedDocs(prev => ({ ...prev, [loan.id]: true }));
+      setDocsAttention(prev => ({ ...prev, [loan.id]: true }));
     } finally {
       setIsSubmitting(false);
     }
@@ -1033,15 +1380,11 @@ export default function Transactions() {
       }
       evidence.received_at = new Date().toISOString();
 
-      const feePayerId = evidence.fee_payer_id || loan.lender_id;
-      const transactionFee = parseFloat(loan.amount) * feeRate;
-
-      await bffPost('/api/bff/credit', { action: 'update', user_id: feePayerId, amount: transactionFee });
-
+      // 수수료는 대출 INSERT 시 DB 트리거가 이미 1회 차감함. 수령 확인 상태는 'active'.
       await bffPost('/api/bff/loans', {
         action: 'update_status',
         loan_id: loan.id,
-        status: 'pending',
+        status: 'active',
         verification_evidence: evidence,
       });
       toast.success(t('receipt_completed_label') || '수령 및 계약 최종 성사 완료!');
@@ -1056,7 +1399,7 @@ export default function Transactions() {
 
   const handleCancelLoan = async (loan: any) => {
     if (!loan || isSubmitting) return;
-    if (!window.confirm('정말로 이 외상 거래를 취소하고 공고를 파기하시겠습니까?')) return;
+    if (!window.confirm(L.cancelContractBtn + '?')) return;
     setIsSubmitting(true);
     try {
       await bffPost('/api/bff/loans', {
@@ -1064,7 +1407,7 @@ export default function Transactions() {
         loan_id: loan.id,
         status: 'canceled'
       });
-      toast.success('외상 거래 계약이 취소 및 파기되었습니다.');
+      toast.success(L.cancelContractBtn);
       fetchLoans();
     } catch (err: any) {
       console.error(err);
@@ -1076,18 +1419,14 @@ export default function Transactions() {
 
   const handleRequestTransfer = async (loan: any) => {
     try {
-      const { error } = await supabase.from('notifications').insert({
-        user_id: loan.lender_id,
-        title: 'GCash 입금 요청 알림',
-        content: `${loan.borrower?.full_name || '채무자'}님이 외상 거래 성사에 따른 GCash 입금을 정중히 요청하셨습니다.`,
-        type: 'transfer_request',
-        link: `/debts?id=${loan.id}`
+      await bffPost('/api/bff/loans', {
+        action: 'request_transfer',
+        loan_id: loan.id,
       });
-      if (error) throw error;
-      toast.success('채권자에게 입금 요청 알림을 발송했습니다.');
+      toast.success(t('post_created') || 'Notification sent.');
     } catch (err: any) {
       console.error(err);
-      toast.error('알림 발송에 실패했습니다: ' + err.message);
+      toast.error(err?.message || t('error_occurred'));
     }
   };
 
@@ -1144,17 +1483,21 @@ export default function Transactions() {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get('tab');
       const requestIdParam = params.get('requestId');
-      
-      if (tabParam === 'marketplace') {
+      const roleParam = params.get('role');
+      const explicitRole = roleParam === 'lender' || roleParam === 'borrower' ? roleParam : undefined;
+
+      if (tabParam === 'history') {
+        setActiveTab('history');
+      } else if (tabParam === 'marketplace') {
         setActiveTab('marketplace');
       }
-      
+
       if (requestIdParam) {
         const fetchAndStart = async () => {
           try {
-            const data = await bffGet<any>(`/api/bff/marketplace?id=${requestIdParam}`);
+            const data = await bffGet<any>(`/api/bff/marketplace?id=${encodeURIComponent(requestIdParam)}`);
             if (data) {
-              handleStartTransaction(data);
+              handleStartTransaction(data, explicitRole);
             }
           } catch (err) {
             console.error('Error fetching request from URL param:', err);
@@ -1187,12 +1530,22 @@ export default function Transactions() {
 
   const processGCashPayment = async () => {
     if (!payingLoan || !user) return;
-    
+
     if (!proofFile) {
       toast.error(t('toast_attach_receipt'));
       return;
     }
-    
+
+    const allowedImageTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedImageTypes.includes(proofFile.type)) {
+      toast.error(L.badImageType);
+      return;
+    }
+    if (proofFile.size > 10 * 1024 * 1024) {
+      toast.error(L.imageTooBig);
+      return;
+    }
+
     if (paymentMethod === 'gcash') {
       if (!gcashReference || gcashReference.trim().length < 8) {
         toast.error(t('toast_ref_number_invalid'));
@@ -1203,13 +1556,17 @@ export default function Transactions() {
         toast.error(t('toast_wallet_address_invalid'));
         return;
       }
+      if (!coinTxId || coinTxId.trim().length < 16) {
+        toast.error(L.coinTxIdInvalid);
+        return;
+      }
     }
-    
+
     if (!amountClaimed || parseFloat(amountClaimed) <= 0) {
       toast.error(t('toast_enter_deposit_amount'));
       return;
     }
-    
+
     if (!depositedAt) {
       toast.error(t('toast_enter_deposit_time'));
       return;
@@ -1218,40 +1575,28 @@ export default function Transactions() {
     setIsUploadingProof(true);
 
     try {
-      // 1. Upload file to Supabase Storage payment-proofs bucket
-      const fileExt = proofFile.name.split('.').pop();
-      const fileName = `${user.id}_${Date.now()}.${fileExt}`;
+      // 1. 업로드 전 이미지 압축 및 비공개 버킷(payment-proofs) 경로 저장
+      const compressedBlob = await compressImage(proofFile, 1200, 0.8);
+      const fileName = `${user.id}_${Date.now()}.jpg`;
       const filePath = `${payingLoan.id}/${fileName}`;
 
       const { error: uploadError } = await supabase.storage
         .from('payment-proofs')
-        .upload(filePath, proofFile, { upsert: true });
+        .upload(filePath, compressedBlob, { upsert: true, contentType: 'image/jpeg' });
 
       if (uploadError) {
         throw new Error(`${t('toast_upload_failed')}: ${uploadError.message}`);
       }
 
-      // 2. Get Public URL
-      const { data: { publicUrl } } = supabase.storage
-        .from('payment-proofs')
-        .getPublicUrl(filePath);
-
-      const methodLabel = paymentMethod === 'gcash' ? 'GCash' : `${coinType.toUpperCase()} ${t('coin_label')}`;
-
       await bffPost('/api/bff/payment-proofs', {
+        action: 'create',
         loan_id: payingLoan.id,
-        screenshot_url: publicUrl,
-        gcash_reference: paymentMethod === 'gcash' ? gcashReference.trim() : `Coin: ${coinType.toUpperCase()}`,
+        screenshot_url: filePath,
+        gcash_reference: paymentMethod === 'gcash' ? gcashReference.trim() : coinTxId.trim(),
         amount_claimed: parseFloat(amountClaimed),
-        payment_method: paymentMethod,
+        payment_method: paymentMethod === 'gcash' ? 'gcash' : `solana_${coinType}`,
         wallet_address: paymentMethod === 'coin' ? walletAddress.trim() : null,
-      });
-
-      await bffPost('/api/bff/notifications', {
-        user_id: payingLoan.lender_id,
-        title: t('toast_repay_notification_title'),
-        message: t('toast_repay_notification_msg').replace('{name}', profile?.full_name || t('borrower_label')).replace('{method}', methodLabel).replace('{amount}', Number(amountClaimed).toLocaleString()),
-        type: 'payment'
+        deposited_at: new Date(depositedAt).toISOString(),
       });
 
       toast.success(t('toast_repay_submitted'));
@@ -1269,32 +1614,20 @@ export default function Transactions() {
   const handleConfirmPaymentProof = async (proofId: string, action: 'confirm' | 'reject') => {
     setIsConfirmingProof(true);
     try {
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const response = await fetch(`${supabaseUrl}/functions/v1/confirm-payment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          proof_id: proofId,
-          confirmer_id: user?.id,
-          action: action
-        })
+      await bffPost('/api/bff/payment-proofs', {
+        action,
+        proof_id: proofId,
       });
 
-      const result = await response.json();
-
-      if (response.ok && result.success) {
-        if (action === 'confirm') {
-          toast.success(t('toast_confirm_approved'));
-        } else {
-          toast.success(t('toast_confirm_rejected'));
-        }
-        fetchLoans();
+      if (action === 'confirm') {
+        toast.success(t('toast_confirm_approved'));
       } else {
-        toast.error(result.error || t('toast_confirm_error'));
+        toast.success(t('toast_confirm_rejected'));
       }
+      fetchLoans();
     } catch (err: any) {
       console.error('Lender confirm error:', err);
-      toast.error(t('toast_server_error'));
+      toast.error(err?.message || t('toast_confirm_error'));
     } finally {
       setIsConfirmingProof(false);
     }
@@ -1369,26 +1702,39 @@ export default function Transactions() {
               <div className="flex gap-1.5">
                 <div className="relative flex-1 group">
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 group-focus-within:text-blue-500 transition-colors" />
-                  <Input 
+                  <Input
+                    ref={searchInputRef}
                     placeholder={t('search_users_placeholder')}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        fetchMarketplace();
+                      }
+                    }}
                     className="pl-9 h-11 text-xs rounded-xl border-slate-200 dark:border-white/5 bg-white dark:bg-white/5 font-bold focus:ring-1 focus:ring-blue-500"
                   />
                 </div>
-                <Button 
+                <Button
+                  type="button"
+                  aria-label="Search"
+                  onClick={() => {
+                    searchInputRef.current?.focus();
+                    fetchMarketplace();
+                    toast.info(L.searchRefreshed);
+                  }}
                   className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl w-11 h-11 p-0 shadow-md active:scale-95 transition-transform shrink-0 flex items-center justify-center"
                 >
                   <Search className="w-4 h-4" />
                 </Button>
               </div>
 
-              <Button 
+              <Button
                 onClick={() => {
                   resetTransactionForm();
                   setIsPostModalOpen(true);
                 }}
-                className="w-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-blue-600 dark:hover:bg-blue-600 dark:hover:text-white transition-colors rounded-xl font-black h-9 text-xs shadow-sm active:scale-[0.98] mt-0.5"
+                className="w-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-blue-600 dark:hover:bg-blue-600 dark:hover:text-white transition-colors rounded-xl font-black h-11 text-xs shadow-sm active:scale-[0.98] mt-0.5"
               >
                 <Plus className="w-4 h-4 mr-0.5" />
                 {matchingType === 'borrower' ? t('register_borrow_post') : t('register_lend_post')}
@@ -1455,31 +1801,31 @@ export default function Transactions() {
                     </div>
                     {req.borrower_id === user?.id || req.lender_id === user?.id ? (
                       <div className="flex gap-1 shrink-0">
-                        <Button 
+                        <Button
                           onClick={() => handleEditPost(req)}
-                          className="bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 text-slate-800 dark:text-white rounded-xl font-bold px-3 h-9 text-[11px] active:scale-95 transition-transform"
+                          className="bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 text-slate-800 dark:text-white rounded-xl font-bold px-3 h-11 text-[11px] active:scale-95 transition-transform"
                         >
                           {t('edit') || '수정'}
                         </Button>
-                        <Button 
+                        <Button
                           onClick={() => handleDeletePost(req.id)}
-                          className="bg-rose-500 hover:bg-rose-600 text-white rounded-xl font-bold px-3 h-9 text-[11px] active:scale-95 transition-transform"
+                          className="bg-rose-500 hover:bg-rose-600 text-white rounded-xl font-bold px-3 h-11 text-[11px] active:scale-95 transition-transform"
                         >
                           {t('delete') || '삭제'}
                         </Button>
                         {isAdmin && (
-                          <Button 
+                          <Button
                             onClick={() => handleStartTransaction(req)}
-                            className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black px-3.5 h-9 text-xs shadow-md active:scale-95 shrink-0"
+                            className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black px-3.5 h-11 text-xs shadow-md active:scale-95 shrink-0"
                           >
                             {t('transact')}
                           </Button>
                         )}
                       </div>
                     ) : (
-                      <Button 
+                      <Button
                         onClick={() => handleStartTransaction(req)}
-                        className="bg-slate-900 dark:bg-white dark:text-slate-950 hover:bg-blue-600 hover:text-white dark:hover:bg-blue-600 transition-colors rounded-xl font-black px-3.5 h-9 text-xs shadow-md active:scale-95 shrink-0"
+                        className="bg-slate-900 dark:bg-white dark:text-slate-950 hover:bg-blue-600 hover:text-white dark:hover:bg-blue-600 transition-colors rounded-xl font-black px-3.5 h-11 text-xs shadow-md active:scale-95 shrink-0"
                       >
                         {t('transact')}
                       </Button>
@@ -1508,6 +1854,28 @@ export default function Transactions() {
                   </div>
 
                   <div className="space-y-1 px-1 border-t border-dashed border-slate-100 dark:border-white/5 pt-1.5">
+                    <div className="flex flex-wrap gap-1.5 pb-0.5">
+                      {req.poster_profile?.trust_score !== undefined && req.poster_profile?.trust_score !== null && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                          {req.poster_profile.trust_score} {L.trustScorePts}
+                        </span>
+                      )}
+                      {req.term_days && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          {req.term_days} {L.termDaysLabel}
+                        </span>
+                      )}
+                      {req.installment_count && req.installment_count > 1 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          {req.installment_count} {L.installmentsLabel}
+                        </span>
+                      )}
+                      {Array.isArray(req.required_documents) && req.required_documents.length > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                          {L.docsRequiredCount} {req.required_documents.length}
+                        </span>
+                      )}
+                    </div>
                     {req.description && (
                       <div className="flex gap-1.5 text-[11px]">
                         <span className="font-bold text-slate-400 shrink-0">{t('transaction_description_label')}:</span>
@@ -1534,7 +1902,7 @@ export default function Transactions() {
           debts.length > 0 ? (
             debts.map((loan: any) => {
               const isLender = loan.lender_id === user?.id;
-              const totalRepayment = Number(loan.amount) * (1 + Number(loan.interest_rate || 0) / 100);
+              const totalRepayment = Number(loan.repay_amount ?? loan.amount ?? 0);
               // verification_evidence 안전 파싱 (DB에서 string 또는 object로 올 수 있음)
               let evidence = loan.verification_evidence;
               if (typeof evidence === 'string') {
@@ -1627,16 +1995,14 @@ export default function Transactions() {
                     const isWaitingReceipt = loan.status === 'waiting_receipt';
                     const isPdfDisabled = ['pending_signature', 'waiting_transfer', 'waiting_receipt'].includes(loan.status);
 
-                    // 10분 지연 거래 취소 타이머 계산
-                    const evidence = typeof loan.verification_evidence === 'string'
-                      ? JSON.parse(loan.verification_evidence)
-                      : loan.verification_evidence;
-                    const signedAt = evidence?.timestamp ? new Date(evidence.timestamp).getTime() : 0;
-                    const elapsedMs = signedAt ? now - signedAt : 0;
-                    const remainingMs = Math.max(0, (10 * 60 * 1000) - elapsedMs);
-                    const isCancelEnabled = remainingMs <= 0;
-                    const remainingMinutes = Math.floor(remainingMs / (60 * 1000));
-                    const remainingSeconds = Math.floor((remainingMs % (60 * 1000)) / 1000);
+                    // 10분 지연 거래 취소 타이머 (독립 하위 컴포넌트에서 1초 갱신)
+                    const parsedEv = typeof loan.verification_evidence === 'string'
+                      ? (() => { try { return JSON.parse(loan.verification_evidence); } catch { return {}; } })()
+                      : (loan.verification_evidence || {});
+                    const signedAtMs = parsedEv?.timestamp ? new Date(parsedEv.timestamp).getTime() : 0;
+                    const docCount = Array.isArray(loan.required_documents)
+                      ? loan.required_documents.length
+                      : (typeof loan.loan_documents_count === 'number' ? loan.loan_documents_count : 0);
 
                     return (
                       <div className="mt-3.5 pt-2 border-t border-slate-100 dark:border-white/5 flex flex-col gap-2">
@@ -1677,7 +2043,7 @@ export default function Transactions() {
                               <Button
                                 onClick={() => handleRequestTransfer(loan)}
                                 disabled={isSubmitting}
-                                className="w-full h-10 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                                className="w-full h-11 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs shadow-md active:scale-95 transition-all flex items-center justify-center gap-1.5"
                               >
                                 <Clock className="w-4 h-4" />
                                 <span>입금 요청 알림 발송</span>
@@ -1704,20 +2070,67 @@ export default function Transactions() {
                           )
                         )}
 
-                        {/* 10분 지연 거래 취소 버튼 (송금 대기 또는 수령 대기 시 표출) */}
-                        {(isWaitingTransfer || isWaitingReceipt) && (
+                        {/* 거래 취소 버튼 (pending_signature 또는 waiting_transfer 상태에서만 허용, 수수료 자동 환불) */}
+                        {(loan.status === 'pending_signature' || isWaitingTransfer) && (
+                          <CancelCountdownButton
+                            signedAtMs={loan.status === 'pending_signature' ? 0 : signedAtMs}
+                            disabled={isSubmitting}
+                            onCancel={() => handleCancelLoan(loan)}
+                            labelReady={L.cancelContractBtn || 'Cancel Contract'}
+                            labelWaiting={L.cancelWaiting || 'Cancel available in'}
+                            minUnit={L.minUnit || 'm '}
+                            secUnit={L.secUnit || 's'}
+                          />
+                        )}
+
+                        {/* 계약 상세 / 요구 서류 토글 버튼 */}
+                        <div className="grid grid-cols-2 gap-2 w-full">
                           <Button
-                            onClick={() => handleCancelLoan(loan)}
-                            disabled={!isCancelEnabled || isSubmitting}
-                            className={`w-full h-11 rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 ${isCancelEnabled ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'}`}
+                            type="button"
+                            onClick={() => toggleContract(loan.id)}
+                            variant="outline"
+                            className="rounded-xl font-bold h-11 text-[11px] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200"
                           >
-                            <XCircle className="w-4 h-4" />
+                            <FileText className="w-3.5 h-3.5 mr-1" />
+                            <span>{expandedContract[loan.id] ? L.hideContractBtn : L.contractDetailsBtn}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            onClick={() => toggleDocs(loan.id)}
+                            variant="outline"
+                            className={`rounded-xl font-bold h-11 text-[11px] border-slate-200 dark:border-white/10 ${
+                              docsAttention[loan.id]
+                                ? 'border-amber-500 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30'
+                                : 'text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <Upload className="w-3.5 h-3.5 mr-1" />
                             <span>
-                              {isCancelEnabled
-                                ? '거래 계약 취소 및 파기'
-                                : `거래 취소 대기 (${remainingMinutes}분 ${remainingSeconds}초 후 가능)`}
+                              {expandedDocs[loan.id] ? L.hideDocumentsBtn : L.documentsBtn}
+                              {docCount > 0 ? ` (${docCount})` : ''}
                             </span>
                           </Button>
+                        </div>
+
+                        {expandedContract[loan.id] && (
+                          <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60">
+                            <ContractSummary loan={{ ...loan, signature_data: sigData }} />
+                          </div>
+                        )}
+
+                        {expandedDocs[loan.id] && (
+                          <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 space-y-3">
+                            {docsAttention[loan.id] && (
+                              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold">
+                                {L.docsPendingTransferNotice}
+                              </div>
+                            )}
+                            <LoanDocumentsPanel
+                              loanId={loan.id}
+                              role={isLender ? 'lender' : 'borrower'}
+                              onChanged={fetchLoans}
+                            />
+                          </div>
                         )}
 
                         {/* 하단 버튼 제어 */}
@@ -1792,7 +2205,14 @@ export default function Transactions() {
                                   <div key={photoItem.key} className="space-y-1 text-center">
                                     <div className={`aspect-[4/3] ${photoItem.key === 'selfie' ? 'rounded-full max-w-[64px] max-h-[64px] mx-auto' : 'rounded-xl'} bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-white/10 overflow-hidden relative group`}>
                                       {photoUrl ? (
-                                        <img src={photoUrl} alt={photoItem.label} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300" />
+                                        <SignedImage
+                                          bucket="id-verification"
+                                          pathOrUrl={photoUrl}
+                                          alt={photoItem.label}
+                                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                                          openOnClick
+                                          fallbackText={L.receiptUnavailable}
+                                        />
                                       ) : (
                                         <div className="w-full h-full flex items-center justify-center text-slate-400 dark:text-slate-600 bg-slate-200/50 dark:bg-slate-800/50 text-[10px] italic">
                                           {t('not_submitted')}
@@ -1830,7 +2250,14 @@ export default function Transactions() {
                                   <div key={photoItem.key} className="space-y-1 text-center">
                                     <div className={`aspect-[4/3] ${photoItem.key === 'selfie' ? 'rounded-full max-w-[64px] max-h-[64px] mx-auto' : 'rounded-xl'} bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-white/10 overflow-hidden relative group`}>
                                       {photoUrl ? (
-                                        <img src={photoUrl} alt={photoItem.label} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300" />
+                                        <SignedImage
+                                          bucket="id-verification"
+                                          pathOrUrl={photoUrl}
+                                          alt={photoItem.label}
+                                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                                          openOnClick
+                                          fallbackText={L.receiptUnavailable}
+                                        />
                                       ) : (
                                         <div className="w-full h-full flex items-center justify-center text-slate-400 dark:text-slate-600 bg-slate-200/50 dark:bg-slate-800/50 text-[10px] italic">
                                           {t('not_submitted')}
@@ -1878,9 +2305,12 @@ export default function Transactions() {
 
                   {/* Payment Proof details section */}
                   {(() => {
-                    const latestProof = loan.payment_proofs && loan.payment_proofs.length > 0
-                      ? loan.payment_proofs[loan.payment_proofs.length - 1]
-                      : null;
+                    const proofs = Array.isArray(loan.payment_proofs)
+                      ? [...loan.payment_proofs].sort((a: any, b: any) =>
+                          String(a.created_at || a.submitted_at || '').localeCompare(String(b.created_at || b.submitted_at || ''))
+                        )
+                      : [];
+                    const latestProof = proofs.length > 0 ? proofs[proofs.length - 1] : null;
 
                     if (!latestProof) return null;
 
@@ -1954,13 +2384,15 @@ export default function Transactions() {
                           <div className="space-y-1.5 pt-1">
                             <span className="font-bold text-slate-400 text-xs">{t('attached_receipt')}</span>
                             <div className="relative aspect-[4/3] w-full max-w-[200px] rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 group cursor-pointer shadow-sm">
-                              <img 
-                                src={latestProof.screenshot_url} 
-                                alt="GCash Receipt" 
+                              <SignedImage
+                                bucket="payment-proofs"
+                                pathOrUrl={latestProof.screenshot_url}
+                                alt="Payment Receipt"
                                 className="w-full h-full object-cover transition-transform group-hover:scale-105"
-                                onClick={() => window.open(latestProof.screenshot_url, '_blank')}
+                                openOnClick
+                                fallbackText={L.receiptUnavailable}
                               />
-                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white text-[10px] font-black transition-opacity">
+                              <div className="pointer-events-none absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white text-[10px] font-black transition-opacity">
                                 {t('view_larger_label')}
                               </div>
                             </div>
@@ -2002,8 +2434,8 @@ export default function Transactions() {
                       ? loan.payment_proofs[loan.payment_proofs.length - 1]
                       : null;
 
-                    // Show pay button if Borrower, status is pending, and there is no active submitted proof (allow if no proof or rejected)
-                    const canPay = !isLender && loan.status === 'pending' && (!latestProof || latestProof.status === 'rejected');
+                    // Show pay button if Borrower, status is active/overdue/pending(legacy), and there is no active submitted proof
+                    const canPay = !isLender && ['active', 'overdue', 'pending'].includes(loan.status) && (!latestProof || latestProof.status === 'rejected');
                     if (!canPay) return null;
 
                     return (
@@ -2063,125 +2495,63 @@ export default function Transactions() {
                 </div>
 
                 <div className="space-y-6">
-                  <div className="space-y-3">
-                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('amount_php')}</Label>
-                    <Input 
-                      type="number"
-                      value={amount}
-                      onChange={(e) => setAmount(e.target.value)}
-                      placeholder="0.00"
-                      className="h-16 rounded-2xl text-2xl font-black bg-slate-50 dark:bg-white/5 border-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  
-                  <div className="space-y-3">
-                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('interest_rate_percent')}</Label>
-                    <Input 
-                      type="number"
-                      value={interestRate}
-                      onChange={(e) => setInterestRate(e.target.value)}
-                      onFocus={(e) => { if (interestRate === '0') setInterestRate(''); }}
-                      onBlur={(e) => { if (e.target.value === '') setInterestRate('0'); }}
-                      placeholder="0"
-                      className="h-16 rounded-2xl text-xl font-black bg-slate-50 dark:bg-white/5 border-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
+                  <ContractTermsForm
+                    value={contractForm}
+                    onChange={(next) => {
+                      setContractForm(next);
+                      setAmount(next.principal);
+                      setInterestRate(next.annualRate);
+                    }}
+                  />
 
-                  <div className="space-y-3">
-                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('repayment_amount_due')}</Label>
-                    <div className="h-20 flex flex-col justify-center px-5 rounded-2xl bg-blue-500/10 dark:bg-blue-600/20 border border-blue-500/25">
-                      <span className="text-[10px] font-black uppercase tracking-[0.1em] text-blue-600 dark:text-blue-400 mb-0.5">{t('total_repay_amount_desc')}</span>
-                      <span className="text-2xl font-black text-blue-700 dark:text-blue-300">
-                        { (Number(amount || 0) * (1 + Number(interestRate || 0) / 100)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3">
-                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('overdue_policy_label')}</Label>
-                    <Select value={policyType} onValueChange={(value) => {
-                      if (value === null) return;
-                      setPolicyType(value);
-                      if (value !== 'custom') {
-                        setOverduePolicy(value);
-                      } else {
-                        setOverduePolicy(customPolicy || 'custom');
-                      }
-                    }}>
-                      <SelectTrigger className="h-16 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500">
-                        <SelectValue placeholder={t('overdue_policy_placeholder')} />
-                      </SelectTrigger>
-                      <SelectContent className="rounded-2xl dark:bg-slate-900 border-none shadow-xl">
-                        <SelectItem value="overdue_policy_4" className="font-bold">{t('overdue_policy_4')}</SelectItem>
-                        <SelectItem value="overdue_policy_5" className="font-bold">{t('overdue_policy_5')}</SelectItem>
-                        <SelectItem value="overdue_policy_6" className="font-bold">{t('overdue_policy_6')}</SelectItem>
-                        <SelectItem value="custom" className="font-bold">{t('custom')}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {policyType === 'custom' && (
-                      <Input 
-                        value={customPolicy}
-                        onChange={(e) => {
-                          setCustomPolicy(e.target.value);
-                          setOverduePolicy(e.target.value);
-                        }}
-                        placeholder={t('custom_policy_placeholder')}
-                        className="h-14 mt-2 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500 animate-in fade-in duration-300"
-                      />
+                  <div className="space-y-2">
+                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">
+                      {L.docsSectionTitle}
+                    </Label>
+                    {isUserLender ? (
+                      <RequiredDocsPicker value={requiredDocs} onChange={setRequiredDocs} />
+                    ) : (
+                      <RequiredDocsPicker value={requiredDocs} onChange={() => {}} readOnly />
                     )}
                   </div>
 
-                  <div className="space-y-3">
-                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('due_date')}</Label>
-                    <div className="relative">
-                      <Calendar className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400 pointer-events-none" />
-                      <Input 
-                        type="date"
-                        value={dueDate}
-                        onChange={(e) => setDueDate(e.target.value)}
-                        className="h-16 pl-12 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('description')}</Label>
-                    <Input 
+                    <Input
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
                       placeholder={t('description_placeholder')}
-                      className="h-16 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500"
+                      className="h-12 rounded-2xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
 
                   {(() => {
-                    const transactionFee = parseFloat(amount || '0') * feeRate;
+                    const principalNum = parseFloat(contractForm.principal || '0');
+                    const transactionFee = (isNaN(principalNum) ? 0 : principalNum) * feeRate;
                     const currentCredit = profile?.credit ? parseFloat(profile.credit.toString()) : 0;
-                    const isZeroCredit = currentCredit <= 0;
-                    const isInsufficient = isZeroCredit || (currentCredit < transactionFee);
+                    const looksInsufficient = currentCredit < transactionFee;
 
                     return (
-                      <div className={`p-5 rounded-[24px] border ${
-                        isInsufficient 
-                          ? 'bg-rose-500/10 border-rose-500/20 text-rose-600 dark:text-rose-400' 
-                          : 'bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400'
-                      } space-y-2 animate-in slide-in-from-top-2 duration-300`}>
-                        <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider">
-                          <span>{t('platform_fee_label')}</span>
+                      <div className={`p-4 rounded-[24px] border ${
+                        looksInsufficient
+                          ? 'bg-rose-500/10 border-rose-500/20 text-rose-700 dark:text-rose-300'
+                          : 'bg-amber-500/10 border-amber-500/20 text-amber-800 dark:text-amber-300'
+                      } space-y-2`}>
+                        <div className="flex items-center justify-between text-xs font-black">
+                          <span>{L.feeEstimatedLabel}</span>
                           <span>PHP {transactionFee.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                         </div>
-                        <div className="flex items-center justify-between text-[11px] font-bold opacity-80 border-t border-current/10 pt-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold opacity-85 border-t border-current/10 pt-2">
                           <span>{t('available_recharge_credit')}</span>
                           <span>PHP {currentCredit.toLocaleString()}</span>
                         </div>
-                        {isInsufficient && (
-                          <div className="space-y-3 mt-2">
-                            <div className="text-[10px] font-extrabold text-rose-500 bg-rose-500/5 p-3 rounded-xl border border-rose-500/10 leading-relaxed">
-                              {isZeroCredit ? t('no_credit_msg') : t('credit_insufficient_msg')}
-                            </div>
-                            <Link 
+                        <p className="text-[11px] leading-relaxed opacity-90">{L.autoFeeNotice}</p>
+                        {looksInsufficient && (
+                          <div className="space-y-2 pt-1">
+                            <p className="text-[11px] font-bold">{L.feeCheckInsufficientNote}</p>
+                            <Link
                               href="/deposit"
-                              className="flex items-center justify-center gap-2 w-full py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-[16px] font-black text-xs shadow-md shadow-rose-500/25 active:scale-95 transition-all text-center"
+                              className="flex items-center justify-center gap-2 w-full h-11 bg-rose-600 hover:bg-rose-700 text-white rounded-2xl font-black text-xs shadow-sm"
                             >
                               <span>{t('recharge_credit_go')}</span>
                               <ChevronRight className="w-3.5 h-3.5" />
@@ -2271,29 +2641,81 @@ export default function Transactions() {
             )}
 
             {txStep === 3 && (
-              <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <div className="space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                {(() => {
+                  const input = contractFormToInput(contractForm);
+                  let previewLoan: any = {
+                    principal_amount: input.principal,
+                    interest_rate: input.annualRate,
+                    term_days: input.termDays,
+                    installment_count: input.installmentCount,
+                    penalty_interest_rate: input.penaltyRate,
+                    late_fee: input.lateFee,
+                    prepayment_terms: contractForm.prepaymentTerms,
+                    default_terms: contractForm.defaultTerms,
+                    collection_terms: contractForm.collectionTerms,
+                    signature_data: {
+                      lender: isUserLender ? lenderSignature : null,
+                      borrower: !isUserLender ? borrowerSignature : null,
+                    },
+                  };
+                  try {
+                    const c = computeContract(input);
+                    previewLoan = {
+                      ...previewLoan,
+                      principal_amount: c.principalAmount,
+                      net_proceeds: c.netProceeds,
+                      interest_rate: c.interestRate,
+                      total_interest: c.totalInterest,
+                      term_days: c.termDays,
+                      installment_count: c.installmentCount,
+                      installment_amount: c.installmentAmount,
+                      due_date: c.dueDate,
+                      repayment_schedule: c.schedule,
+                    };
+                  } catch {
+                    // 입력 미완성 시 기본값만 표시
+                  }
+                  return (
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+                      <p className="text-xs font-black text-slate-800 dark:text-slate-100">{L.termsLabel}</p>
+                      <ContractSummary loan={previewLoan} />
+                    </div>
+                  );
+                })()}
+
+                <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-2xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 p-3.5">
+                  <input
+                    type="checkbox"
+                    checked={termsAccepted}
+                    onChange={(e) => setTermsAccepted(e.target.checked)}
+                    className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600"
+                  />
+                  <span className="text-xs font-bold leading-relaxed text-slate-900 dark:text-slate-100">
+                    {L.termsAcceptLabel}
+                  </span>
+                </label>
+
                 {isUserLender ? (
                   <>
-                    <div className="space-y-4">
+                    <div className="space-y-3">
                       <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 flex items-center gap-2 px-1">
                         <Signature className="w-4 h-4 text-blue-500" /> {t('lender_signature')}
                       </Label>
                       <SignaturePad onSave={setLenderSignature} onClear={() => setLenderSignature(null)} />
                     </div>
-                    <div className="space-y-4 p-5 rounded-[24px] border border-dashed border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 flex flex-col items-center justify-center text-center">
-                      <Clock className="w-8 h-8 text-slate-400 animate-pulse" />
-                      <span className="text-xs font-bold text-slate-500 mt-2">{t('partner_sig_pending')}</span>
-                      <span className="text-[10px] text-slate-400 mt-1">Lender(나)의 서약 작성 후 대기 상태로 등록됩니다.</span>
+                    <div className="space-y-2 p-4 rounded-[24px] border border-dashed border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 flex flex-col items-center justify-center text-center">
+                      <Clock className="w-6 h-6 text-slate-400" />
+                      <span className="text-xs font-bold text-slate-500">{t('partner_sig_pending')}</span>
                     </div>
                   </>
                 ) : (
                   <>
-                    <div className="space-y-4 p-5 rounded-[24px] border border-dashed border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 flex flex-col items-center justify-center text-center">
-                      <Clock className="w-8 h-8 text-slate-400 animate-pulse" />
-                      <span className="text-xs font-bold text-slate-500 mt-2">{t('partner_sig_pending')}</span>
-                      <span className="text-[10px] text-slate-400 mt-1">Borrower(나)의 서약 작성 후 대기 상태로 등록됩니다.</span>
+                    <div className="space-y-2 p-4 rounded-[24px] border border-dashed border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 flex flex-col items-center justify-center text-center">
+                      <Clock className="w-6 h-6 text-slate-400" />
+                      <span className="text-xs font-bold text-slate-500">{t('partner_sig_pending')}</span>
                     </div>
-                    <div className="space-y-4">
+                    <div className="space-y-3">
                       <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 flex items-center gap-2 px-1">
                         <Signature className="w-4 h-4 text-blue-500" /> {t('borrower_signature')}
                       </Label>
@@ -2301,8 +2723,8 @@ export default function Transactions() {
                     </div>
                   </>
                 )}
-                <div className="p-5 bg-slate-50 dark:bg-white/5 rounded-[32px] border border-slate-100 dark:border-white/5">
-                  <p className="text-[10px] font-medium text-slate-500 leading-relaxed italic">
+                <div className="p-4 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-100 dark:border-white/5">
+                  <p className="text-[11px] font-medium text-slate-500 leading-relaxed italic">
                     {t('legal_disclaimer')}
                   </p>
                 </div>
@@ -2321,33 +2743,44 @@ export default function Transactions() {
               </Button>
             )}
             {(() => {
-              const transactionFee = parseFloat(amount || '0') * feeRate;
-              const currentCredit = profile?.credit ? parseFloat(profile.credit.toString()) : 0;
-              const isCreditInsufficient = currentCredit <= 0 || currentCredit < transactionFee;
-
               return (
-                <Button 
+                <Button
                   onClick={() => {
+                    if (txStep === 1) {
+                      const check = validateContractForm(contractForm, language);
+                      if (!check.ok) {
+                        toast.error(check.message || t('complete_all_fields'));
+                        return;
+                      }
+                      setAmount(contractForm.principal);
+                      setInterestRate(contractForm.annualRate);
+                      setTxStep(2);
+                      return;
+                    }
                     if (txStep === 2 && !isSelfAdminTx) {
                       const front1Captured = !!idPhotos.front1?.preview;
                       const back1Captured = !!idPhotos.back1?.preview;
                       const front2Captured = !!idPhotos.front2?.preview;
                       const back2Captured = !!idPhotos.back2?.preview;
                       const selfieCaptured = !!idPhotos.selfie?.preview;
-                      
+
                       if (!front1Captured || !back1Captured || !front2Captured || !back2Captured || !selfieCaptured) {
                         setIsIdWarningOpen(true);
                         return;
                       }
                     }
                     if (txStep === 3) {
+                      if (!termsAccepted) {
+                        toast.error(L.termsAcceptRequired);
+                        return;
+                      }
                       setIsCreditDeductOpen(true);
                       return;
                     }
-                    txStep < 3 ? setTxStep(prev => prev + 1) : handleCreateTransaction();
+                    setTxStep(prev => prev + 1);
                   }}
-                  disabled={(txStep === 1 && (!amount || isCreditInsufficient)) || (txStep === 3 && (isUserLender ? !lenderSignature : !borrowerSignature)) || isSubmitting || isUploadingPhotos}
-                  className="flex-1 h-16 bg-blue-600 hover:bg-blue-700 text-white rounded-[24px] font-black text-xl shadow-2xl shadow-blue-500/40 active:scale-95 transition-all"
+                  disabled={(txStep === 3 && ((isUserLender ? !lenderSignature : !borrowerSignature) || !termsAccepted)) || isSubmitting || isUploadingPhotos}
+                  className="flex-1 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-[24px] font-black text-base shadow-xl shadow-blue-500/30 active:scale-95 transition-all"
                 >
                   {txStep === 3 ? (isSubmitting || isUploadingPhotos ? t('saving') : t('confirm_and_save')) : t('next')}
                 </Button>
@@ -2390,20 +2823,21 @@ export default function Transactions() {
           </DialogHeader>
 
           {(() => {
-            const transactionFee = parseFloat(amount || '0') * feeRate;
+            const principalNum = parseFloat(contractForm.principal || amount || '0');
+            const transactionFee = (isNaN(principalNum) ? 0 : principalNum) * feeRate;
             const currentCredit = profile?.credit ? parseFloat(profile.credit.toString()) : 0;
-            const isCreditInsufficient = currentCredit <= 0 || currentCredit < transactionFee;
             const remainingCredit = currentCredit - transactionFee;
+            const looksInsufficient = currentCredit < transactionFee;
 
             return (
               <div className="space-y-5 text-sm font-bold">
                 <div className="p-4 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-100 dark:border-white/5 space-y-2.5">
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-slate-400">{t('amount_php')}:</span>
-                    <span className="text-slate-800 dark:text-slate-200">PHP {parseFloat(amount || '0').toLocaleString()}</span>
+                    <span className="text-slate-800 dark:text-slate-200">PHP {(isNaN(principalNum) ? 0 : principalNum).toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between items-center text-xs">
-                    <span className="text-slate-400">{t('platform_fee_label')}:</span>
+                    <span className="text-slate-400">{L.feeEstimatedLabel}:</span>
                     <span className="text-rose-600 dark:text-rose-400 font-extrabold">PHP {transactionFee.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                   </div>
                   <div className="border-t border-dashed border-slate-200 dark:border-white/5 my-2 pt-2" />
@@ -2419,61 +2853,46 @@ export default function Transactions() {
                   </div>
                 </div>
 
-                {isCreditInsufficient ? (
-                  <div className="space-y-4">
-                    <p className="text-xs text-rose-500 bg-rose-500/5 p-4 rounded-2xl border border-rose-500/10 leading-relaxed font-bold text-center">
-                      {t('credit_deduction_insufficient')}
-                    </p>
-                    <div className="flex gap-3">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setIsCreditDeductOpen(false)}
-                        className="flex-1 h-12 rounded-xl border-slate-200 dark:border-white/10 text-xs active:scale-95 transition-transform"
-                      >
-                        {t('close')}
-                      </Button>
-                      <Button
-                        type="button"
-                        onClick={() => {
-                          setIsCreditDeductOpen(false);
-                          router.push('/deposit');
-                        }}
-                        className="flex-1 h-12 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black text-xs shadow-md shadow-rose-500/25 active:scale-95 transition-all text-center flex items-center justify-center"
-                      >
-                        {t('recharge_credit_btn')}
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <p className="text-xs text-slate-500 dark:text-slate-400 bg-blue-500/5 p-4 rounded-2xl border border-blue-500/10 leading-relaxed font-bold text-center">
-                      {t('credit_deduction_confirm')}
-                    </p>
-                    <div className="flex gap-3">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setIsCreditDeductOpen(false)}
-                        disabled={isSubmitting}
-                        className="flex-1 h-12 rounded-xl border-slate-200 dark:border-white/10 text-xs active:scale-95 transition-transform"
-                      >
-                        {t('cancel')}
-                      </Button>
-                      <Button
-                        type="button"
-                        onClick={() => {
-                          setIsCreditDeductOpen(false);
-                          handleCreateTransaction();
-                        }}
-                        disabled={isSubmitting}
-                        className="flex-1 h-12 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs shadow-md shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center"
-                      >
-                        {t('credit_deduction_btn')}
-                      </Button>
-                    </div>
-                  </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 bg-blue-500/5 p-4 rounded-2xl border border-blue-500/15 leading-relaxed font-medium text-center">
+                  {L.finalConfirmDesc}
+                </p>
+
+                {looksInsufficient && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setIsCreditDeductOpen(false);
+                      router.push('/deposit');
+                    }}
+                    className="w-full h-11 rounded-xl border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-300 font-bold text-xs"
+                  >
+                    {t('recharge_credit_btn')}
+                  </Button>
                 )}
+
+                <div className="flex gap-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setIsCreditDeductOpen(false)}
+                    disabled={isSubmitting}
+                    className="flex-1 h-12 rounded-xl border-slate-200 dark:border-white/10 text-xs active:scale-95 transition-transform"
+                  >
+                    {t('cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setIsCreditDeductOpen(false);
+                      handleCreateTransaction();
+                    }}
+                    disabled={isSubmitting}
+                    className="flex-1 h-12 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs shadow-md shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center"
+                  >
+                    {L.confirmAndCreate}
+                  </Button>
+                </div>
               </div>
             );
           })()}
@@ -2494,219 +2913,48 @@ export default function Transactions() {
               <div className="space-y-3">
                 <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('post_category')}</Label>
                 <div className="flex bg-slate-100 dark:bg-white/5 p-1 rounded-2xl">
-                  <button 
+                  <button
                     type="button"
                     onClick={() => setMatchingType('borrower')}
-                    className={`flex-1 py-3 rounded-xl text-xs font-black transition-all duration-300 ${matchingType === 'borrower' ? 'bg-white dark:bg-blue-600 shadow-md text-blue-600 dark:text-white' : 'text-slate-500 hover:text-slate-700'}`}
+                    className={`flex-1 h-11 rounded-xl text-xs font-black transition-all duration-300 ${matchingType === 'borrower' ? 'bg-white dark:bg-blue-600 shadow-md text-blue-600 dark:text-white' : 'text-slate-500 hover:text-slate-700'}`}
                   >
                     {t('borrow_request_tab')}
                   </button>
-                  <button 
+                  <button
                     type="button"
                     onClick={() => setMatchingType('lender')}
-                    className={`flex-1 py-3 rounded-xl text-xs font-black transition-all duration-300 ${matchingType === 'lender' ? 'bg-white dark:bg-blue-600 shadow-md text-blue-600 dark:text-white' : 'text-slate-500 hover:text-slate-700'}`}
+                    className={`flex-1 h-11 rounded-xl text-xs font-black transition-all duration-300 ${matchingType === 'lender' ? 'bg-white dark:bg-blue-600 shadow-md text-blue-600 dark:text-white' : 'text-slate-500 hover:text-slate-700'}`}
                   >
                     {t('lend_offer_tab')}
                   </button>
                 </div>
               </div>
 
-              <div className="space-y-3">
-                <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('amount_php')}</Label>
-                <Input 
-                  type="number"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00"
-                  className="h-16 rounded-2xl text-2xl font-black bg-slate-50 dark:bg-white/5 border-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              
-              <div className="space-y-3">
-                <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('interest_rate_percent')}</Label>
-                <Input 
-                  type="number"
-                  value={interestRate}
-                  max={6}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value);
-                    if (val > 6) {
-                      setInterestRate('6');
-                      toast.warning(t('interest_rate_warning'));
-                    } else {
-                      setInterestRate(e.target.value);
-                    }
-                  }}
-                  onFocus={(e) => { if (interestRate === '0') setInterestRate(''); }}
-                  onBlur={(e) => { if (e.target.value === '') setInterestRate('0'); }}
-                  placeholder="0"
-                  className="h-16 rounded-2xl text-xl font-black bg-slate-50 dark:bg-white/5 border-none focus:ring-2 focus:ring-blue-500"
-                />
-                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/30 rounded-xl text-blue-600 dark:text-blue-400 flex items-start gap-2 animate-in fade-in duration-300">
-                  <ShieldCheck className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                  <span className="text-[10px] font-bold leading-normal">
-                    {t('interest_rate_warning')}
-                  </span>
-                </div>
-              </div>
+              <ContractTermsForm
+                value={contractForm}
+                onChange={(next) => {
+                  setContractForm(next);
+                  setAmount(next.principal);
+                  setInterestRate(next.annualRate);
+                }}
+              />
 
-              <div className="space-y-3">
-                <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('repayment_amount_due')}</Label>
-                <div className="h-20 flex flex-col justify-center px-5 rounded-2xl bg-blue-500/10 dark:bg-blue-600/20 border border-blue-500/25">
-                  <span className="text-[10px] font-black uppercase tracking-[0.1em] text-blue-600 dark:text-blue-400 mb-0.5">{t('total_repay_amount_desc')}</span>
-                  <span className="text-2xl font-black text-blue-700 dark:text-blue-300">
-                    {(Number(amount || 0) * (1 + Number(interestRate || 0) / 100)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('overdue_policy_label')}</Label>
-                <Select value={policyType} onValueChange={(value) => {
-                  if (value === null) return;
-                  setPolicyType(value);
-                  if (value !== 'custom') {
-                    setOverduePolicy(value);
-                  } else {
-                    setOverduePolicy(customPolicy || 'custom');
-                  }
-                }}>
-                  <SelectTrigger className="h-16 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500">
-                    <SelectValue placeholder={t('overdue_policy_placeholder')} />
-                  </SelectTrigger>
-                  <SelectContent className="rounded-2xl dark:bg-slate-900 border-none shadow-xl">
-                    <SelectItem value="overdue_policy_3" className="font-bold">{t('overdue_policy_3')}</SelectItem>
-                    <SelectItem value="overdue_policy_5" className="font-bold">{t('overdue_policy_5')}</SelectItem>
-                    <SelectItem value="overdue_policy_6" className="font-bold">{t('overdue_policy_6')}</SelectItem>
-                    <SelectItem value="custom" className="font-bold">{t('custom') || 'custom'}</SelectItem>
-                  </SelectContent>
-                </Select>
-                {policyType === 'custom' && (
-                  <div className="space-y-2">
-                    <Input 
-                      value={customPolicy}
-                      onChange={(e) => {
-                        setCustomPolicy(e.target.value);
-                        setOverduePolicy(e.target.value);
-                      }}
-                      placeholder={t('custom_policy_placeholder')}
-                      className="h-14 mt-2 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500 animate-in fade-in duration-300"
-                    />
-                    {(() => {
-                      const regex = /(\d+(?:\.\d+)?)\s*(?:%|percent|퍼센트|이자|연체)/gi;
-                      let isViolated = false;
-                      let match;
-                      while ((match = regex.exec(customPolicy)) !== null) {
-                        const value = parseFloat(match[1]!);
-                        if (value > 6) {
-                          isViolated = true;
-                          break;
-                        }
-                      }
-                      
-                      if (isViolated) {
-                        return (
-                          <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-100 dark:border-red-900/30 rounded-xl text-red-600 dark:text-red-400 flex items-start gap-2 animate-in slide-in-from-top-1 duration-200">
-                            <ShieldAlert className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                            <span className="text-[10px] font-bold leading-normal">
-                              {t('overdue_policy_error')}
-                            </span>
-                          </div>
-                        );
-                      }
-                      return null;
-                    })()}
+              <div className="space-y-2">
+                <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">
+                  {L.docsSectionTitle}
+                </Label>
+                {matchingType === 'lender' ? (
+                  <RequiredDocsPicker value={requiredDocs} onChange={setRequiredDocs} />
+                ) : (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-3 text-xs text-slate-600 dark:text-slate-300">
+                    {L.docsBorrowerNote}
                   </div>
                 )}
-                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/30 rounded-xl text-blue-600 dark:text-blue-400 flex items-start gap-2 animate-in fade-in duration-300">
-                  <ShieldCheck className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                  <span className="text-[10px] font-bold leading-normal">
-                    {t('overdue_legal_warning')}
-                  </span>
-                </div>
               </div>
 
-              {/* 만기 기일 설정 방식 */}
-              <div className="space-y-3">
-                <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('due_date_adjustable_title')}</Label>
-                <div className="flex bg-slate-100 dark:bg-white/5 p-1 rounded-2xl">
-                  <button 
-                    type="button"
-                    onClick={() => setDueDateType('period')}
-                    className={`flex-1 py-3 rounded-xl text-xs font-black transition-all duration-300 ${dueDateType === 'period' ? 'bg-white dark:bg-blue-600 shadow-md text-blue-600 dark:text-white' : 'text-slate-500 hover:text-slate-700'}`}
-                  >
-                    {t('due_date_adjustable_period')}
-                  </button>
-                  <button 
-                    type="button"
-                    onClick={() => setDueDateType('fixed')}
-                    className={`flex-1 py-3 rounded-xl text-xs font-black transition-all duration-300 ${dueDateType === 'fixed' ? 'bg-white dark:bg-blue-600 shadow-md text-blue-600 dark:text-white' : 'text-slate-500 hover:text-slate-700'}`}
-                  >
-                    {t('due_date_adjustable_fixed')}
-                  </button>
-                </div>
-              </div>
-
-              {dueDateType === 'period' ? (
-                <div className="space-y-4 animate-in fade-in duration-300">
-                  <div className="space-y-3">
-                    <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('due_date_period_select') || t('due_date_adjustable_placeholder')}</Label>
-                    <Select value={periodValue} onValueChange={(value) => { if (value !== null) setPeriodValue(value); }}>
-                      <SelectTrigger className="h-16 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500">
-                        <SelectValue placeholder={t('due_date_adjustable_placeholder')} />
-                      </SelectTrigger>
-                      <SelectContent className="rounded-2xl dark:bg-slate-900 border-none shadow-xl">
-                        <SelectGroup>
-                          <SelectLabel className="text-xs text-slate-400">{t('select_days_label')}</SelectLabel>
-                          {Array.from({ length: 31 }, (_, i) => (
-                            <SelectItem key={i + 1} value={(i + 1).toString()} className="font-bold">
-                              {i + 1}{t('days')}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                        <SelectSeparator />
-                        <SelectGroup>
-                          <SelectLabel className="text-xs text-slate-400">{t('select_months_label')}</SelectLabel>
-                          <SelectItem value="30" className="font-bold">1{t('month')} (30{t('days')})</SelectItem>
-                          <SelectItem value="60" className="font-bold">2{t('months')} (60{t('days')})</SelectItem>
-                          <SelectItem value="90" className="font-bold">3{t('months')} (90{t('days')})</SelectItem>
-                        </SelectGroup>
-                        <SelectSeparator />
-                        <SelectGroup>
-                          <SelectItem value="custom" className="font-bold text-blue-500">{t('custom_period_label')}</SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    
-                    {periodValue === 'custom' && (
-                      <Input 
-                        type="number"
-                        value={customPeriodDays}
-                        onChange={(e) => setCustomPeriodDays(e.target.value)}
-                        placeholder={t('due_date_adjustable_custom_placeholder')}
-                        className="h-14 mt-2 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500 animate-in fade-in duration-300"
-                      />
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3 animate-in fade-in duration-300">
-                  <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('due_date')}</Label>
-                  <div className="relative">
-                    <Calendar className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400 pointer-events-none" />
-                    <Input 
-                      type="date"
-                      value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                      className="h-16 pl-12 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* 湲곗씪 議곗젙 媛???щ? */}
-              <div className="flex items-center gap-3 p-4 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-100 dark:border-white/5">
-                <input 
+              {/* 기일 조정 가능 여부 */}
+              <div className="flex min-h-[44px] items-center gap-3 p-4 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-100 dark:border-white/5">
+                <input
                   type="checkbox"
                   id="isAdjustable"
                   checked={isAdjustable}
@@ -2718,30 +2966,30 @@ export default function Transactions() {
                 </label>
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-2">
                 <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 px-1">{t('description')}</Label>
-                <Input 
+                <Input
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder={t('post_description_placeholder')}
-                  className="h-16 rounded-2xl bg-slate-50 dark:bg-white/5 border-none font-bold focus:ring-2 focus:ring-blue-500"
+                  className="h-12 rounded-2xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold focus:ring-2 focus:ring-blue-500"
                 />
               </div>
             </div>
           </div>
 
           <div className="pt-4 pb-8 flex gap-4 shrink-0">
-            <Button 
-              variant="outline" 
+            <Button
+              variant="outline"
               onClick={() => setIsPostModalOpen(false)}
-              className="h-16 flex-1 rounded-[24px] border-slate-200 dark:border-white/10 font-bold active:scale-95 transition-transform"
+              className="h-14 flex-1 rounded-[24px] border-slate-200 dark:border-white/10 font-bold active:scale-95 transition-transform"
             >
               {t('cancel')}
             </Button>
-            <Button 
+            <Button
               onClick={handleCreatePost}
-              disabled={!amount || isSubmitting}
-              className="flex-1 h-16 bg-blue-600 hover:bg-blue-700 text-white rounded-[24px] font-black text-xl shadow-2xl shadow-blue-500/40 active:scale-95 transition-all"
+              disabled={isSubmitting}
+              className="flex-1 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-[24px] font-black text-base shadow-xl shadow-blue-500/30 active:scale-95 transition-all"
             >
               {isSubmitting ? t('post_publishing') : t('post_publish')}
             </Button>
@@ -2820,10 +3068,12 @@ export default function Transactions() {
                   <div className="flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-100 dark:border-white/5 space-y-2">
                     <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">{t('lender_gcash_qr')}</span>
                     <div className="relative w-36 h-36 bg-white rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 p-1.5 shadow-sm">
-                      <img 
-                        src={payingLoan.lender.gcash_qr_url} 
-                        alt="Lender GCash QR" 
+                      <SignedImage
+                        bucket="profile-assets"
+                        pathOrUrl={payingLoan.lender.gcash_qr_url}
+                        alt="Lender GCash QR"
                         className="w-full h-full object-contain"
+                        fallbackText={L.receiptUnavailable}
                       />
                     </div>
                     <span className="text-[9px] text-slate-400 font-bold">{t('save_image_hint')}</span>
@@ -2923,12 +3173,26 @@ export default function Transactions() {
                   <Label className="font-black text-[10px] uppercase tracking-wider text-slate-400 px-1">
                     {t('my_solana_wallet_label')}
                   </Label>
-                  <Input 
+                  <Input
                     type="text"
                     value={walletAddress}
                     onChange={(e) => setWalletAddress(e.target.value)}
                     placeholder={t('my_solana_wallet_placeholder')}
                     className="h-12 rounded-xl bg-slate-50 dark:bg-white/5 border-none font-bold text-xs focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                {/* Required Transaction Hash (TxID) */}
+                <div className="space-y-2">
+                  <Label className="font-black text-[10px] uppercase tracking-wider text-slate-400 px-1">
+                    {L.coinTxIdLabel}
+                  </Label>
+                  <Input
+                    type="text"
+                    value={coinTxId}
+                    onChange={(e) => setCoinTxId(e.target.value)}
+                    placeholder={L.coinTxIdPlaceholder}
+                    className="h-12 rounded-xl bg-slate-50 dark:bg-white/5 border-none font-mono font-bold text-xs focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
               </>
@@ -2954,17 +3218,31 @@ export default function Transactions() {
                       <span className="text-[10px] font-black text-slate-400 uppercase tracking-wide">{t('upload_proof_btn')}</span>
                     </>
                   )}
-                  <input 
-                    type="file" 
-                    accept="image/*" 
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
-                      if (file) {
-                        setProofFile(file);
-                        setProofPreview(URL.createObjectURL(file));
+                      if (!file) return;
+                      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                        toast.error(L.badImageType);
+                        e.target.value = '';
+                        return;
                       }
-                    }} 
-                    className="absolute inset-0 opacity-0 cursor-pointer" 
+                      if (file.size > 10 * 1024 * 1024) {
+                        toast.error(L.imageTooBig);
+                        e.target.value = '';
+                        return;
+                      }
+                      if (proofPreviewRef.current?.startsWith('blob:')) {
+                        URL.revokeObjectURL(proofPreviewRef.current);
+                      }
+                      const nextUrl = URL.createObjectURL(file);
+                      proofPreviewRef.current = nextUrl;
+                      setProofFile(file);
+                      setProofPreview(nextUrl);
+                    }}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
                   />
                 </div>
               </div>
@@ -3171,7 +3449,7 @@ export default function Transactions() {
             )}
 
             {partnerStep === 2 && (
-              <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <div className="space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
                 {(() => {
                   let existingSigs: { lender?: string; borrower?: string } = {};
                   try {
@@ -3181,24 +3459,47 @@ export default function Transactions() {
                     existingSigs = {};
                   }
                   const showLenderSign = isAdmin ? !existingSigs.lender : (partnerSignLoan?.lender_id === user?.id);
-                  return showLenderSign ? (
-                    <div className="space-y-4">
-                      <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 flex items-center gap-2 px-1">
-                        <Signature className="w-4 h-4 text-blue-500" /> {t('lender_signature')}
-                      </Label>
-                      <SignaturePad onSave={setLenderSignature} onClear={() => setLenderSignature(null)} />
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 flex items-center gap-2 px-1">
-                        <Signature className="w-4 h-4 text-blue-500" /> {t('borrower_signature')}
-                      </Label>
-                      <SignaturePad onSave={setBorrowerSignature} onClear={() => setBorrowerSignature(null)} />
-                    </div>
+                  return (
+                    <>
+                      {partnerSignLoan && (
+                        <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+                          <p className="text-xs font-black text-slate-800 dark:text-slate-100">{L.termsLabel}</p>
+                          <ContractSummary loan={{ ...partnerSignLoan, signature_data: existingSigs }} />
+                        </div>
+                      )}
+
+                      <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-2xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 p-3.5">
+                        <input
+                          type="checkbox"
+                          checked={termsAccepted}
+                          onChange={(e) => setTermsAccepted(e.target.checked)}
+                          className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600"
+                        />
+                        <span className="text-xs font-bold leading-relaxed text-slate-900 dark:text-slate-100">
+                          {L.termsAcceptLabel}
+                        </span>
+                      </label>
+
+                      {showLenderSign ? (
+                        <div className="space-y-3">
+                          <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 flex items-center gap-2 px-1">
+                            <Signature className="w-4 h-4 text-blue-500" /> {t('lender_signature')}
+                          </Label>
+                          <SignaturePad onSave={setLenderSignature} onClear={() => setLenderSignature(null)} />
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <Label className="font-black text-[10px] uppercase tracking-[0.2em] text-slate-400 flex items-center gap-2 px-1">
+                            <Signature className="w-4 h-4 text-blue-500" /> {t('borrower_signature')}
+                          </Label>
+                          <SignaturePad onSave={setBorrowerSignature} onClear={() => setBorrowerSignature(null)} />
+                        </div>
+                      )}
+                    </>
                   );
                 })()}
-                <div className="p-5 bg-slate-50 dark:bg-white/5 rounded-[32px] border border-slate-100 dark:border-white/5">
-                  <p className="text-[10px] font-medium text-slate-500 leading-relaxed italic">
+                <div className="p-4 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-100 dark:border-white/5">
+                  <p className="text-[11px] font-medium text-slate-500 leading-relaxed italic">
                     {t('legal_disclaimer')}
                   </p>
                 </div>
@@ -3231,7 +3532,7 @@ export default function Transactions() {
                   handleCompletePartnerSign();
                 }
               }}
-              disabled={isSubmitting}
+              disabled={isSubmitting || (partnerStep === 2 && !termsAccepted)}
               className="flex-1 h-16 bg-blue-600 hover:bg-blue-700 text-white rounded-[24px] font-black text-sm shadow-xl shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2"
             >
               {isSubmitting ? (
@@ -3284,6 +3585,7 @@ export default function Transactions() {
         setIsPdfPreviewOpen(open);
         if (!open && pdfPreviewUrl) {
           URL.revokeObjectURL(pdfPreviewUrl);
+          pdfPreviewUrlRef.current = null;
           setPdfPreviewUrl(null);
         }
       }}>

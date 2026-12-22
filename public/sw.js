@@ -96,7 +96,7 @@ self.addEventListener('push', function(event) {
   const options = {
     body: data.body || data.message,
     icon: '/android-192.png',
-    badge: '/icon-72.png',
+    badge: '/icon-192.png',
     vibrate: [200, 100, 200],
     tag: 'mutang-due-reminder',
     renotify: true,

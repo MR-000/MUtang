@@ -1,6 +1,17 @@
+import { getAssetUrl } from './ort-config';
+
 // OpenCV.js 헬퍼 모듈
 // 브라우저 전역에 로드된 cv 객체를 TypeScript에서 사용하기 위한 타입 설정
 declare const cv: any;
+
+interface OpenCvWindow extends Window {
+  Module?: {
+    onRuntimeInitialized?: () => void;
+  };
+  opencvReady?: boolean;
+}
+
+let openCvLoadPromise: Promise<void> | null = null;
 
 export interface Point2D {
   x: number;
@@ -12,6 +23,62 @@ export interface Point2D {
  */
 export const isOpenCVReady = (): boolean => {
   return typeof cv !== 'undefined' && cv.Mat !== undefined;
+};
+
+/**
+ * 탭 진입 시 OpenCV.js를 동적으로 지연 로드 (중복 로드 방지 싱글턴)
+ */
+export const loadOpenCV = (): Promise<void> => {
+  if (isOpenCVReady()) return Promise.resolve();
+  if (openCvLoadPromise) return openCvLoadPromise;
+
+  openCvLoadPromise = new Promise<void>((resolve, reject) => {
+    const win = window as OpenCvWindow;
+
+    if (win.opencvReady && isOpenCVReady()) {
+      resolve();
+      return;
+    }
+
+    const handleReady = () => {
+      document.removeEventListener('opencv-ready', handleReady);
+      resolve();
+    };
+    document.addEventListener('opencv-ready', handleReady);
+
+    const existingScript = document.querySelector('script[data-opencv="true"]') as HTMLScriptElement | null;
+    if (existingScript) {
+      existingScript.addEventListener('error', () => {
+        document.removeEventListener('opencv-ready', handleReady);
+        openCvLoadPromise = null;
+        reject(new Error('Failed to load opencv.js'));
+      });
+      return;
+    }
+
+    const prevOnInit = win.Module?.onRuntimeInitialized;
+    win.Module = {
+      ...(win.Module || {}),
+      onRuntimeInitialized: () => {
+        win.opencvReady = true;
+        if (typeof prevOnInit === 'function') prevOnInit();
+        document.dispatchEvent(new Event('opencv-ready'));
+      },
+    };
+
+    const script = document.createElement('script');
+    script.src = getAssetUrl('opencv.js');
+    script.async = true;
+    script.dataset.opencv = 'true';
+    script.onerror = () => {
+      document.removeEventListener('opencv-ready', handleReady);
+      openCvLoadPromise = null;
+      reject(new Error(`Failed to load ${script.src}`));
+    };
+    document.head.appendChild(script);
+  });
+
+  return openCvLoadPromise;
 };
 
 /**

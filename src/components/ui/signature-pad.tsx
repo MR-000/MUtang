@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { Button } from './button';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -12,7 +12,12 @@ interface SignaturePadProps {
 export const SignaturePad: React.FC<SignaturePadProps> = ({ onSave, onClear }) => {
   const { t } = useAuth();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [isDrawing, setIsDrawing] = useState(false);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const rectRef = useRef<DOMRect | null>(null);
+  const isDrawingRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+  const pendingPointRef = useRef<{ x: number; y: number } | null>(null);
+
   const [hasDrawn, setHasDrawn] = useState(false);
   const [isConfirmed, setIsConfirmed] = useState(false);
 
@@ -26,65 +31,98 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onSave, onClear }) =
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Set canvas size for mobile
+    // 고해상도(devicePixelRatio) 스케일링 적용
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width;
-    canvas.height = rect.height;
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     ctx.strokeStyle = '#000';
-    ctx.lineWidth = 2.5; // 가독성 대비 강화를 위해 두께 소폭 조정
+    ctx.lineWidth = 2.5;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    ctxRef.current = ctx;
+    rectRef.current = rect;
 
     return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      ctxRef.current = null;
+      rectRef.current = null;
       window.dispatchEvent(new CustomEvent('utang-event-canvas-unmount'));
     };
   }, []);
 
-  const getCoordinates = (e: React.MouseEvent | React.TouchEvent) => {
+  const getCoordinates = useCallback((e: React.MouseEvent | React.TouchEvent, refreshRect = false) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
 
-    const rect = canvas.getBoundingClientRect();
-    const clientX = 'touches' in e ? e.touches[0]!.clientX : e.clientX;
-    const clientY = 'touches' in e ? e.touches[0]!.clientY : e.clientY;
+    if (refreshRect || !rectRef.current) {
+      rectRef.current = canvas.getBoundingClientRect();
+    }
+    const rect = rectRef.current;
+    const touch = 'touches' in e ? e.touches[0] : null;
+    const clientX = touch ? touch.clientX : (e as React.MouseEvent).clientX;
+    const clientY = touch ? touch.clientY : (e as React.MouseEvent).clientY;
 
     return {
       x: clientX - rect.left,
-      y: clientY - rect.top
+      y: clientY - rect.top,
     };
-  };
+  }, []);
 
   const startDrawing = (e: React.MouseEvent | React.TouchEvent) => {
-    const { x, y } = getCoordinates(e);
-    const ctx = canvasRef.current?.getContext('2d');
+    const ctx = ctxRef.current;
     if (!ctx) return;
 
+    // 터치/마우스 시작 시점에만 getBoundingClientRect를 캐시하여 이동 중 리플로우 방지
+    const { x, y } = getCoordinates(e, true);
     ctx.beginPath();
     ctx.moveTo(x, y);
-    setIsDrawing(true);
+    isDrawingRef.current = true;
     setHasDrawn(true);
     setIsConfirmed(false);
   };
 
   const draw = (e: React.MouseEvent | React.TouchEvent) => {
-    if (!isDrawing) return;
-    const { x, y } = getCoordinates(e);
-    const ctx = canvasRef.current?.getContext('2d');
-    if (!ctx) return;
+    if (!isDrawingRef.current) return;
+    pendingPointRef.current = getCoordinates(e, false);
 
-    ctx.lineTo(x, y);
-    ctx.stroke();
+    // requestAnimationFrame으로 그리기 빈도 조절 (저사양 기기 멈춤 방지)
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const point = pendingPointRef.current;
+      const ctx = ctxRef.current;
+      if (!point || !ctx) return;
+      ctx.lineTo(point.x, point.y);
+      ctx.stroke();
+      pendingPointRef.current = null;
+    });
   };
 
   const stopDrawing = () => {
-    setIsDrawing(false);
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      const point = pendingPointRef.current;
+      const ctx = ctxRef.current;
+      if (point && ctx) {
+        ctx.lineTo(point.x, point.y);
+        ctx.stroke();
+      }
+      pendingPointRef.current = null;
+    }
+    isDrawingRef.current = false;
   };
 
   const confirmSignature = () => {
     if (!hasDrawn) return;
     if (canvasRef.current) {
-      // 최종 확인 버튼 클릭 시에만 단 1회 무거운 toDataURL() 변환을 수행하여 CPU 병목 원천 해결
+      // 최종 확인 버튼 클릭 시에만 단 1회 무거운 toDataURL() 변환 수행
       onSave(canvasRef.current.toDataURL());
       setIsConfirmed(true);
     }
@@ -92,11 +130,11 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onSave, onClear }) =
 
   const clearCanvas = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const ctx = ctxRef.current;
+    if (!canvas || !ctx) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
     setHasDrawn(false);
     setIsConfirmed(false);
     if (onClear) onClear();
@@ -114,37 +152,46 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onSave, onClear }) =
           onTouchStart={startDrawing}
           onTouchMove={draw}
           onTouchEnd={stopDrawing}
-          className="w-full h-40 touch-none cursor-crosshair"
+          onTouchCancel={stopDrawing}
+          className="w-full h-40 touch-none cursor-crosshair block"
         />
         {isConfirmed && (
           <div className="absolute inset-0 bg-emerald-500/10 backdrop-blur-[1px] flex items-center justify-center pointer-events-none">
             <span className="bg-emerald-500 text-white font-bold text-xs px-3 py-1 rounded-full shadow-md">
-              [서명 완료]
+              {t('sig_completed_badge')}
             </span>
           </div>
         )}
       </div>
-      <div className="flex justify-between items-center">
-        <p className="text-[10px] text-slate-400 font-bold">
-          {hasDrawn ? (isConfirmed ? '서명이 성공적으로 완료되었습니다.' : '서명 후 반드시 확인 버튼을 눌러주세요.') : '여기에 서명하십시오.'}
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">
+          {hasDrawn
+            ? isConfirmed
+              ? t('sig_done_hint')
+              : t('sig_confirm_hint')
+            : t('sig_draw_hint')}
         </p>
-        <div className="flex space-x-2">
-          <Button 
-            variant="outline" 
-            size="sm" 
+        <div className="flex space-x-2 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
             onClick={clearCanvas}
-            className="text-xs rounded-xl"
+            className="min-h-[44px] h-11 px-4 text-xs rounded-xl font-bold"
           >
-            {t('clear') || 'Clear'}
+            {t('clear')}
           </Button>
-          <Button 
+          <Button
+            type="button"
             variant={isConfirmed ? 'outline' : 'default'}
-            size="sm" 
             disabled={!hasDrawn}
             onClick={confirmSignature}
-            className={`text-xs rounded-xl font-bold transition-all ${isConfirmed ? 'border-emerald-500 text-emerald-500 hover:bg-emerald-50' : 'bg-blue-600 text-white hover:bg-blue-700'}`}
+            className={`min-h-[44px] h-11 px-4 text-xs rounded-xl font-bold transition-all ${
+              isConfirmed
+                ? 'border-emerald-500 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/30'
+                : 'bg-blue-600 text-white hover:bg-blue-700'
+            }`}
           >
-            {isConfirmed ? '서명 수정' : '서명 완료 확인'}
+            {isConfirmed ? t('sig_edit_btn') : t('sig_confirm_btn')}
           </Button>
         </div>
       </div>

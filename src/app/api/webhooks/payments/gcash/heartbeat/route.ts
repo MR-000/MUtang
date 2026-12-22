@@ -1,5 +1,13 @@
 import { NextResponse } from 'next/server';
 import { serviceClient } from '@/lib/supabase-service';
+import crypto from 'crypto';
+
+// 상수시간 비교 (길이가 달라도 안전)
+function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 
 const OFFLINE_THRESHOLD_MS = 10 * 60 * 1000;
 
@@ -9,7 +17,7 @@ function verifyWebhookAuth(req: Request): NextResponse | null {
   if (!expectedKey) {
     return NextResponse.json({ error: 'Webhook not configured' }, { status: 500 });
   }
-  if (apiKey !== expectedKey) {
+  if (!apiKey || !safeEqual(apiKey, expectedKey)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   return null;
@@ -57,7 +65,7 @@ export async function POST(req: Request) {
 
     if (error) {
       console.error('[GCash Heartbeat] Failed to upsert heartbeat:', error.message);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: 'Failed to save heartbeat' }, { status: 500 });
     }
 
     return NextResponse.json({ ok: true, deviceId, lastSeenAt: nowIso }, { status: 200 });
@@ -78,7 +86,8 @@ export async function GET(req: Request) {
       .order('last_seen_at', { ascending: false });
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[GCash Heartbeat] Failed to query heartbeats:', error.message);
+      return NextResponse.json({ error: 'Failed to load device statuses' }, { status: 500 });
     }
 
     const nowMs = Date.now();
