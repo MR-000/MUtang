@@ -24,6 +24,8 @@ export interface ImageQualityResult {
 export interface KYCResult {
   success: boolean;
   message: string;
+  ocr_engine?: string;
+  manual_fallback?: boolean;
   data?: {
     id_type?: string;
     expiry_date?: string;
@@ -33,6 +35,14 @@ export interface KYCResult {
     is_readable?: boolean;
     suspicion_flags?: string[];
   };
+}
+
+export interface FaceCompareResult {
+  success: boolean;
+  similarity: number;
+  decision: FaceMatchDecision;
+  engine: string;
+  reason?: string;
 }
 
 /**
@@ -190,9 +200,44 @@ export const checkImageQuality = (blob: Blob): Promise<ImageQualityResult> => {
 };
 
 /**
- * 클라우드 VLM OCR 연동 (Next.js Vercel API -> Gemini Flash)
+ * 구글 API 없는 100% 로컬 전용 신분증 OCR.
+ * 1순위: 브라우저 내장 PP-OCRv6 ONNX (public/pwa/models)
+ * 2순위: 자체 로컬 OCR 서버(/api/kyc/ocr, 설정된 경우)
+ * 3순위: 수동 입력 폴백(manual_fallback: true)
  */
-export const analyzeWithOCR = async (blob: Blob): Promise<KYCResult> => {
+export const analyzeWithOCR = async (
+  blob: Blob,
+  onProgress?: (message: string) => void
+): Promise<KYCResult> => {
+  // 1순위: 브라우저 내부 ONNX 실행
+  if (typeof window !== 'undefined') {
+    try {
+      const { runLocalOcrOnBlob } = await import('./local-kyc-engine');
+      const localResult = await runLocalOcrOnBlob(blob, onProgress);
+      const p = localResult.parsed;
+
+      if (localResult.success && (p.id_number || p.full_name || p.expiry_date)) {
+        return {
+          success: true,
+          ocr_engine: localResult.engine,
+          message: 'Local ONNX OCR completed.',
+          data: {
+            id_type: p.id_type,
+            full_name: p.full_name,
+            id_number: p.id_number,
+            date_of_birth: p.date_of_birth,
+            expiry_date: p.expiry_date,
+            is_readable: true,
+            suspicion_flags: [],
+          },
+        };
+      }
+    } catch (localErr) {
+      console.warn('[Local OCR] Browser ONNX OCR failed, trying self-hosted OCR server:', localErr);
+    }
+  }
+
+  // 2순위: 자체 로컬 OCR 서버 프록시 (/api/kyc/ocr)
   try {
     const formData = new FormData();
     formData.append('file', blob, 'id_capture.jpg');
@@ -201,7 +246,7 @@ export const analyzeWithOCR = async (blob: Blob): Promise<KYCResult> => {
     const accessToken = sessionData.session?.access_token;
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
 
     const response = await fetch('/api/kyc/ocr', {
       method: 'POST',
@@ -211,42 +256,69 @@ export const analyzeWithOCR = async (blob: Blob): Promise<KYCResult> => {
     });
 
     clearTimeout(timeoutId);
-
     const resData = await response.json().catch(() => null);
 
-    if (!response.ok) {
+    if (response.ok && resData?.success) {
       return {
-        success: false,
-        message: resData?.message || `신분증 인식 서버 오류가 발생했습니다. (HTTP ${response.status})`,
+        success: true,
+        ocr_engine: resData.ocr_engine || 'local-paddleocr-server',
+        message: resData.message || 'Local OCR server completed.',
+        data: {
+          id_type: resData.data?.id_type || '',
+          full_name: resData.data?.full_name || '',
+          id_number: resData.data?.id_number || '',
+          date_of_birth: resData.data?.date_of_birth || '',
+          expiry_date: resData.data?.expiry_date || '',
+          is_readable: resData.data?.is_readable ?? true,
+          suspicion_flags: resData.data?.suspicion_flags || [],
+        },
       };
     }
+  } catch (serverErr) {
+    console.warn('[Local OCR] Self-hosted OCR server unavailable:', serverErr);
+  }
 
-    if (!resData?.success) {
-      return {
-        success: false,
-        message: resData?.message || 'OCR 결과에서 필요한 정보를 추출할 수 없습니다. 신분증이 선명하게 보이도록 다시 촬영해 주세요.',
-        data: resData?.data,
-      };
-    }
+  // 3순위: 수동 입력 폴백 (화질 검사는 이미 통과했으므로 차단하지 않음)
+  return {
+    success: false,
+    manual_fallback: true,
+    ocr_engine: 'manual',
+    message: 'Automatic local OCR could not read fields clearly. Please enter the ID expiry date manually.',
+    data: {
+      is_readable: true,
+      suspicion_flags: [],
+    },
+  };
+};
 
+/**
+ * 구글 API 없는 100% 로컬 전용 얼굴 비교.
+ * 브라우저 내장 InsightFace ONNX(SCRFD + MobileFaceNet)로 신분증 앞면과 셀피를 비교합니다.
+ * 최종 신원 인증 승인은 항상 관리자가 수동으로 처리합니다.
+ */
+export const compareFaces = async (
+  idBlob: Blob,
+  selfieBlob: Blob,
+  onProgress?: (message: string) => void
+): Promise<FaceCompareResult> => {
+  try {
+    const { compareFacesLocally } = await import('./local-kyc-engine');
+    const result = await compareFacesLocally(idBlob, selfieBlob, onProgress);
     return {
-      success: true,
-      message: resData.message || `OCR Analysis Complete (${resData.ocr_engine || 'gemini-2.5-flash'})`,
-      data: {
-        id_type: resData.data?.id_type || '',
-        full_name: resData.data?.full_name || '',
-        id_number: resData.data?.id_number || '',
-        date_of_birth: resData.data?.date_of_birth || '',
-        expiry_date: resData.data?.expiry_date || '',
-        is_readable: resData.data?.is_readable,
-        suspicion_flags: resData.data?.suspicion_flags || [],
-      },
+      success: result.success,
+      similarity: result.similarity,
+      decision: result.decision,
+      engine: result.engine,
+      reason: result.reason,
     };
-  } catch (error: any) {
-    console.error('[OCR] 서버 연결 실패:', error.message);
+  } catch (err) {
+    console.warn('[Local Face Compare] Browser ONNX failed, falling back to manual admin review:', err);
     return {
       success: false,
-      message: '신분증 인식 서버에 연결할 수 없습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.',
+      similarity: 0,
+      decision: 'manual_review',
+      engine: 'manual_review_fallback',
+      reason: err instanceof Error ? err.message : 'LOCAL_ENGINE_ERROR',
     };
   }
 };

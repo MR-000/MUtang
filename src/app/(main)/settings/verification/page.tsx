@@ -28,6 +28,7 @@ import {
   verifyIDDocument,
   checkImageQuality,
   analyzeWithOCR,
+  compareFaces,
   type ImageQualityErrorCode,
 } from '@/lib/kyc';
 import { QRCodeSVG } from 'qrcode.react';
@@ -487,7 +488,7 @@ export default function VerificationPage() {
     expiryDate: '',
     idNumber: '',
     suspicionFlags: [] as string[],
-    photos: [] as { path: string; preview: string }[],
+    photos: [] as { path: string; preview: string; blob: Blob }[],
   });
   const [faceRetryPrompt, setFaceRetryPrompt] = useState<string | null>(null);
 
@@ -583,46 +584,53 @@ export default function VerificationPage() {
 
       if (isIdFrontStep) {
         setStatusMessage(copy.ocrAnalyzing);
-        const ocrResult = await analyzeWithOCR(compressedBlob);
+        const ocrResult = await analyzeWithOCR(compressedBlob, (msg) => setStatusMessage(msg));
 
-        if (!ocrResult.success || ocrResult.data?.is_readable === false) {
-          toast.error(ocrResult.message || copy.ocrUnreadable, { duration: 7000 });
-          return;
-        }
-
-        const flags = ocrResult.data?.suspicion_flags ?? [];
-        if (flags.length > 0) {
-          newFlags = flags;
-          toast.warning(`${copy.ocrSuspicionWarn}: ${flags.join(', ')}`, { duration: 7000 });
-        }
-
-        const ocrExpiry = (ocrResult.data?.expiry_date || '').trim();
-        if (ocrExpiry && isValidIsoDate(ocrExpiry)) {
-          if (isExpiredDate(ocrExpiry)) {
-            toast.error(copy.ocrExpiredId, { duration: 7000 });
+        if (!ocrResult.success) {
+          if (ocrResult.manual_fallback) {
+            // 로컬 OCR이 글자를 못 읽은 경우(저사양 기기 등) 화질 검사는 통과했으므로 수동 입력 허용
+            toast.warning(ocrResult.message || copy.ocrUnreadable, { duration: 6000 });
+          } else if (ocrResult.data?.is_readable === false) {
+            toast.error(ocrResult.message || copy.ocrUnreadable, { duration: 7000 });
             return;
+          } else {
+            toast.warning(ocrResult.message || copy.ocrUnreadable, { duration: 6000 });
           }
-          extractedExpiry = ocrExpiry;
-        }
+        } else {
+          const flags = ocrResult.data?.suspicion_flags ?? [];
+          if (flags.length > 0) {
+            newFlags = flags;
+            toast.warning(`${copy.ocrSuspicionWarn}: ${flags.join(', ')}`, { duration: 7000 });
+          }
 
-        extractedIdNumber = (ocrResult.data?.id_number || '').trim();
+          const ocrExpiry = (ocrResult.data?.expiry_date || '').trim();
+          if (ocrExpiry && isValidIsoDate(ocrExpiry)) {
+            if (isExpiredDate(ocrExpiry)) {
+              toast.error(copy.ocrExpiredId, { duration: 7000 });
+              return;
+            }
+            extractedExpiry = ocrExpiry;
+          }
 
-        // 추출된 id_number / id_expiry 즉시 저장 (verification_status 절대 포함 금지)
-        const patchPayload: Record<string, string> = {};
-        if (extractedIdNumber && (step === 1 || !verificationData.idNumber)) {
-          patchPayload.id_number = extractedIdNumber;
-        }
-        if (extractedExpiry && (step === 1 || !verificationData.expiryDate)) {
-          patchPayload.id_expiry = extractedExpiry;
-        }
+          extractedIdNumber = (ocrResult.data?.id_number || '').trim();
 
-        if (Object.keys(patchPayload).length > 0) {
-          try {
-            await bffPatch('/api/bff/me', patchPayload);
-            toast.info(copy.ocrExtractedSaved);
-          } catch (saveErr) {
-            console.warn('[KYC OCR] Failed to persist extracted metadata:', saveErr);
-            toast.warning(copy.ocrSaveWarn);
+          // 추출된 id_number / id_expiry 즉시 저장 (verification_status 절대 포함 금지)
+          const patchPayload: Record<string, string> = {};
+          if (extractedIdNumber && (step === 1 || !verificationData.idNumber)) {
+            patchPayload.id_number = extractedIdNumber;
+          }
+          if (extractedExpiry && (step === 1 || !verificationData.expiryDate)) {
+            patchPayload.id_expiry = extractedExpiry;
+          }
+
+          if (Object.keys(patchPayload).length > 0) {
+            try {
+              await bffPatch('/api/bff/me', patchPayload);
+              toast.info(copy.ocrExtractedSaved);
+            } catch (saveErr) {
+              console.warn('[KYC OCR] Failed to persist extracted metadata:', saveErr);
+              toast.warning(copy.ocrSaveWarn);
+            }
           }
         }
       }
@@ -665,9 +673,9 @@ export default function VerificationPage() {
         const nextPhotos = prev.photos.slice();
         if (nextPhotos[targetIndex]) {
           revokeUrlSafe(nextPhotos[targetIndex]!.preview);
-          nextPhotos[targetIndex] = { path: filePath, preview };
+          nextPhotos[targetIndex] = { path: filePath, preview, blob: compressedBlob };
         } else {
-          nextPhotos.push({ path: filePath, preview });
+          nextPhotos.push({ path: filePath, preview, blob: compressedBlob });
         }
 
         const mergedFlags = newFlags.length > 0
@@ -717,40 +725,24 @@ export default function VerificationPage() {
         throw new Error(copy.expiryExpired);
       }
 
-      // 2. 1차 신분증 앞면(photos[0])과 셀피(photos[4]) 동일인 비교 API 호출
+      // 2. 로컬 InsightFace ONNX로 1차 신분증 앞면(photos[0])과 셀피(photos[4]) 동일인 비교 (구글 API 미사용)
       setStatusMessage(copy.faceComparing);
-      const token = (await supabase.auth.getSession()).data.session?.access_token;
-      const faceRes = await fetch('/api/kyc/face-compare', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          idPath: paths[0],
-          selfiePath: paths[4],
-        }),
-      });
+      const idPhoto = verificationData.photos[0];
+      const selfiePhoto = verificationData.photos[4];
+      if (!idPhoto?.blob || !selfiePhoto?.blob) {
+        throw new Error(copy.allStepsRequired);
+      }
 
-      const faceResult = await faceRes.json().catch(() => null);
+      const faceResult = await compareFaces(idPhoto.blob, selfiePhoto.blob, (msg) => setStatusMessage(msg));
 
-      if (!faceRes.ok) {
-        // 서버 키 미설정(503)으로 manual_review 안내가 온 경우에만 수동 심사 진행 허용
-        if (faceRes.status === 503 && faceResult?.decision === 'manual_review') {
-          toast.warning(copy.faceManualReview, { duration: 7000 });
-        } else {
-          throw new Error(faceResult?.message || copy.faceCompareError);
-        }
-      } else if (faceResult?.decision === 'retry') {
+      if (faceResult.decision === 'retry') {
         setFaceRetryPrompt(copy.faceRetryRequired);
         toast.error(copy.faceRetryRequired, { duration: 8000 });
         return;
-      } else if (faceResult?.decision === 'manual_review') {
+      } else if (faceResult.decision === 'manual_review') {
         toast.warning(copy.faceManualReview, { duration: 7000 });
-      } else if (faceResult?.decision === 'auto_pass') {
+      } else if (faceResult.decision === 'auto_pass') {
         toast.info(copy.faceAutoPass, { duration: 5000 });
-      } else if (!faceResult?.success) {
-        throw new Error(faceResult?.message || copy.faceCompareError);
       }
 
       // 3. 만료일/신분증번호 최신화 (verification_status 절대 포함하지 않음)
