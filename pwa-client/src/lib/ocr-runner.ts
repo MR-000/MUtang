@@ -404,4 +404,17 @@ export class OcrRunner {
       confidence
     };
   }
+
+  /**
+   * 저사양 폰 메모리 확보를 위해 ONNX 세션을 해제합니다.
+   */
+  async release(): Promise<void> {
+    const det = this.detSession;
+    const rec = this.recSession;
+    this.detSession = null;
+    this.recSession = null;
+    this.isInitialized = false;
+    if (det) await det.release().catch(() => {});
+    if (rec) await rec.release().catch(() => {});
+  }
 }

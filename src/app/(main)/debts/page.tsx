@@ -41,8 +41,16 @@ import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel, SelectSeparator } from '@/components/ui/select';
 import { format } from 'date-fns';
-import MLIDCamera from '@/components/ui/MLIDCamera';
-import { SignaturePad } from '@/components/ui/signature-pad';
+import dynamic from 'next/dynamic';
+
+const MLIDCamera = dynamic(
+  () => import('@/components/ui/MLIDCamera'),
+  { ssr: false }
+);
+const SignaturePad = dynamic(
+  () => import('@/components/ui/signature-pad').then((m) => m.SignaturePad),
+  { ssr: false }
+);
 import { Card } from '@/components/ui/card';
 import { TierBadge } from '@/components/ui/tier-badge';
 import { VerificationGuard } from '@/components/VerificationGuard';

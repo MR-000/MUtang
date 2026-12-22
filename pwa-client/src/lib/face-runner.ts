@@ -351,4 +351,17 @@ export class FaceRunner {
     if (normA === 0 || normB === 0) return 0;
     return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
   }
+
+  /**
+   * 저사양 폰 메모리 확보를 위해 ONNX 세션을 해제합니다.
+   */
+  async release(): Promise<void> {
+    const det = this.detSession;
+    const embed = this.embedSession;
+    this.detSession = null;
+    this.embedSession = null;
+    this.isInitialized = false;
+    if (det) await det.release().catch(() => {});
+    if (embed) await embed.release().catch(() => {});
+  }
 }

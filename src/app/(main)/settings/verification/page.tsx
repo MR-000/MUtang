@@ -31,8 +31,16 @@ import {
   compareFaces,
   type ImageQualityErrorCode,
 } from '@/lib/kyc';
-import { QRCodeSVG } from 'qrcode.react';
-import MLIDCamera from '@/components/ui/MLIDCamera';
+import dynamic from 'next/dynamic';
+
+const QRCodeSVG = dynamic(
+  () => import('qrcode.react').then((m) => m.QRCodeSVG),
+  { ssr: false }
+);
+const MLIDCamera = dynamic(
+  () => import('@/components/ui/MLIDCamera'),
+  { ssr: false }
+);
 
 type Lang = 'en' | 'tl' | 'ko' | 'zh' | 'ja';
 

@@ -1,8 +1,25 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  compress: true,
+  poweredByHeader: false,
+  images: {
+    formats: ['image/avif', 'image/webp'],
+  },
   async headers() {
     return [
+      {
+        source: '/pwa/models/:path*',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+        ],
+      },
+      {
+        source: '/pwa/:path*.wasm',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+        ],
+      },
       {
         source: '/(.*)',
         headers: [
@@ -24,7 +41,7 @@ const nextConfig: NextConfig = {
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: blob: https:",
               "font-src 'self' data: https://fonts.gstatic.com https://raw.githubusercontent.com",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.helius.xyz https://api.coingecko.com https://generativelanguage.googleapis.com https://raw.githubusercontent.com http://localhost:8000 https://mutang.vercel.app",
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.helius.xyz https://api.coingecko.com https://raw.githubusercontent.com https://mutang.vercel.app",
               "frame-src 'self'",
               "media-src 'self' blob:",
               "worker-src 'self' blob:",

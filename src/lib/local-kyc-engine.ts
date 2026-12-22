@@ -102,6 +102,32 @@ async function fetchModelWithCache(
   return await res.arrayBuffer();
 }
 
+export async function releaseFaceSessions(): Promise<void> {
+  const det = faceDetSession;
+  const embed = faceEmbedSession;
+  faceDetSession = null;
+  faceEmbedSession = null;
+  if (det) {
+    await det.release().catch(() => {});
+  }
+  if (embed) {
+    await embed.release().catch(() => {});
+  }
+}
+
+export async function releaseOcrSessions(): Promise<void> {
+  const det = ocrDetSession;
+  const rec = ocrRecSession;
+  ocrDetSession = null;
+  ocrRecSession = null;
+  if (det) {
+    await det.release().catch(() => {});
+  }
+  if (rec) {
+    await rec.release().catch(() => {});
+  }
+}
+
 async function ensureFaceSessions(onProgress?: (message: string) => void): Promise<void> {
   configureOrt();
   if (!faceDetSession) {
@@ -411,47 +437,53 @@ export async function compareFacesLocally(
   selfieBlob: Blob,
   onProgress?: (message: string) => void
 ): Promise<LocalFaceCompareResult> {
-  await ensureFaceSessions(onProgress);
+  // OCR 대형 모델(약 83MB)이 남아 있으면 먼저 해제해 저사양 폰 OOM 방지
+  await releaseOcrSessions();
+  try {
+    await ensureFaceSessions(onProgress);
 
-  const [idCanvas, selfieCanvas] = await Promise.all([
-    blobToCanvas(idBlob, 1024),
-    blobToCanvas(selfieBlob, 1024),
-  ]);
+    const [idCanvas, selfieCanvas] = await Promise.all([
+      blobToCanvas(idBlob, 1024),
+      blobToCanvas(selfieBlob, 1024),
+    ]);
 
-  if (onProgress) onProgress('Detecting face on ID photo...');
-  const idEmb = await extractFaceEmbedding(idCanvas);
-  if (!idEmb) {
+    if (onProgress) onProgress('Detecting face on ID photo...');
+    const idEmb = await extractFaceEmbedding(idCanvas);
+    if (!idEmb) {
+      return {
+        success: false,
+        similarity: 0,
+        decision: 'retry',
+        engine: 'local-insightface-onnx',
+        reason: 'NO_FACE_DETECTED_ID',
+      };
+    }
+
+    if (onProgress) onProgress('Detecting face on selfie...');
+    const selfieEmb = await extractFaceEmbedding(selfieCanvas);
+    if (!selfieEmb) {
+      return {
+        success: false,
+        similarity: 0,
+        decision: 'retry',
+        engine: 'local-insightface-onnx',
+        reason: 'NO_FACE_DETECTED_SELFIE',
+      };
+    }
+
+    const rawSim = cosineSimilarity(idEmb, selfieEmb);
+    const similarity = Math.max(0, Math.min(1, Number(rawSim.toFixed(4))));
+    const decision = classifySimilarity(similarity);
+
     return {
-      success: false,
-      similarity: 0,
-      decision: 'retry',
+      success: true,
+      similarity,
+      decision,
       engine: 'local-insightface-onnx',
-      reason: 'NO_FACE_DETECTED_ID',
     };
+  } finally {
+    await releaseFaceSessions();
   }
-
-  if (onProgress) onProgress('Detecting face on selfie...');
-  const selfieEmb = await extractFaceEmbedding(selfieCanvas);
-  if (!selfieEmb) {
-    return {
-      success: false,
-      similarity: 0,
-      decision: 'retry',
-      engine: 'local-insightface-onnx',
-      reason: 'NO_FACE_DETECTED_SELFIE',
-    };
-  }
-
-  const rawSim = cosineSimilarity(idEmb, selfieEmb);
-  const similarity = Math.max(0, Math.min(1, Number(rawSim.toFixed(4))));
-  const decision = classifySimilarity(similarity);
-
-  return {
-    success: true,
-    similarity,
-    decision,
-    engine: 'local-insightface-onnx',
-  };
 }
 
 /**
@@ -742,79 +774,84 @@ export async function runLocalOcrOnBlob(
   blob: Blob,
   onProgress?: (message: string) => void
 ): Promise<LocalOcrResult> {
-  await ensureOcrSessions(onProgress);
-  if (!ocrDetSession || !ocrRecSession || !ocrDict) {
-    throw new Error('Local OCR sessions failed to initialize');
-  }
-
-  if (onProgress) onProgress('Detecting text regions locally...');
-  const srcCanvas = await blobToCanvas(blob, 1280);
-
-  const detSize = 640;
-  const detCanvas = document.createElement('canvas');
-  detCanvas.width = detSize;
-  detCanvas.height = detSize;
-  detCanvas.getContext('2d')!.drawImage(srcCanvas, 0, 0, detSize, detSize);
-  const detPixels = detCanvas.getContext('2d')!.getImageData(0, 0, detSize, detSize).data;
-
-  const plane = detSize * detSize;
-  const detFloat = new Float32Array(3 * plane);
-  const mean = [0.485, 0.456, 0.406];
-  const std = [0.229, 0.224, 0.225];
-  for (let i = 0; i < plane; i++) {
-    detFloat[i] = ((detPixels[i * 4] ?? 0) / 255 - mean[0]!) / std[0]!;
-    detFloat[plane + i] = ((detPixels[i * 4 + 1] ?? 0) / 255 - mean[1]!) / std[1]!;
-    detFloat[2 * plane + i] = ((detPixels[i * 4 + 2] ?? 0) / 255 - mean[2]!) / std[2]!;
-  }
-
-  const detInputName = ocrDetSession.inputNames[0] || 'x';
-  const detOut = await ocrDetSession.run({
-    [detInputName]: new ort.Tensor('float32', detFloat, [1, 3, detSize, detSize]),
-  });
-  const detOutName = ocrDetSession.outputNames[0]!;
-  const probMap = detOut[detOutName]!.data as Float32Array;
-
-  const boxes = extractBoxesByBfs(probMap, detSize, detSize, srcCanvas.width, srcCanvas.height, 0.3);
-  const lines: LocalOcrLine[] = [];
-
-  if (onProgress) onProgress(`Recognizing ${boxes.length} text lines locally...`);
-  const recInputName = ocrRecSession.inputNames[0] || 'x';
-  const recOutName = ocrRecSession.outputNames[0]!;
-
-  for (const box of boxes) {
-    const bw = Math.max(1, box[2] - box[0]);
-    const bh = Math.max(1, box[3] - box[1]);
-    // 세로가 과도하게 긴 영역은 스킵
-    if (bh > bw * 2.5) continue;
-
-    const recH = 48;
-    const recW = Math.max(64, Math.min(320, Math.round((bw * recH) / bh)));
-    const cropped = cropCanvas(srcCanvas, box, recW, recH, 0.04);
-    const pixels = cropped.getContext('2d')!.getImageData(0, 0, recW, recH).data;
-
-    const recPlane = recW * recH;
-    const recFloat = new Float32Array(3 * recPlane);
-    for (let i = 0; i < recPlane; i++) {
-      recFloat[i] = ((pixels[i * 4] ?? 0) / 255 - 0.5) / 0.5;
-      recFloat[recPlane + i] = ((pixels[i * 4 + 1] ?? 0) / 255 - 0.5) / 0.5;
-      recFloat[2 * recPlane + i] = ((pixels[i * 4 + 2] ?? 0) / 255 - 0.5) / 0.5;
+  try {
+    await ensureOcrSessions(onProgress);
+    if (!ocrDetSession || !ocrRecSession || !ocrDict) {
+      throw new Error('Local OCR sessions failed to initialize');
     }
 
-    const recOut = await ocrRecSession.run({
-      [recInputName]: new ort.Tensor('float32', recFloat, [1, 3, recH, recW]),
+    if (onProgress) onProgress('Detecting text regions locally...');
+    const srcCanvas = await blobToCanvas(blob, 1280);
+
+    const detSize = 640;
+    const detCanvas = document.createElement('canvas');
+    detCanvas.width = detSize;
+    detCanvas.height = detSize;
+    detCanvas.getContext('2d')!.drawImage(srcCanvas, 0, 0, detSize, detSize);
+    const detPixels = detCanvas.getContext('2d')!.getImageData(0, 0, detSize, detSize).data;
+
+    const plane = detSize * detSize;
+    const detFloat = new Float32Array(3 * plane);
+    const mean = [0.485, 0.456, 0.406];
+    const std = [0.229, 0.224, 0.225];
+    for (let i = 0; i < plane; i++) {
+      detFloat[i] = ((detPixels[i * 4] ?? 0) / 255 - mean[0]!) / std[0]!;
+      detFloat[plane + i] = ((detPixels[i * 4 + 1] ?? 0) / 255 - mean[1]!) / std[1]!;
+      detFloat[2 * plane + i] = ((detPixels[i * 4 + 2] ?? 0) / 255 - mean[2]!) / std[2]!;
+    }
+
+    const detInputName = ocrDetSession.inputNames[0] || 'x';
+    const detOut = await ocrDetSession.run({
+      [detInputName]: new ort.Tensor('float32', detFloat, [1, 3, detSize, detSize]),
     });
-    const outTensor = recOut[recOutName]!;
-    const decoded = ctcDecode(outTensor.data as Float32Array, outTensor.dims, ocrDict);
-    if (decoded.text.length > 0 && decoded.confidence >= 0.35) {
-      lines.push({ text: decoded.text, confidence: decoded.confidence, box });
-    }
-  }
+    const detOutName = ocrDetSession.outputNames[0]!;
+    const probMap = detOut[detOutName]!.data as Float32Array;
 
-  const parsed = parsePhilippineIdText(lines);
-  return {
-    success: Boolean(parsed.id_number || parsed.full_name || parsed.expiry_date || lines.length > 0),
-    engine: 'local-ppocr-onnx',
-    lines,
-    parsed,
-  };
+    const boxes = extractBoxesByBfs(probMap, detSize, detSize, srcCanvas.width, srcCanvas.height, 0.3);
+    const lines: LocalOcrLine[] = [];
+
+    if (onProgress) onProgress(`Recognizing ${boxes.length} text lines locally...`);
+    const recInputName = ocrRecSession.inputNames[0] || 'x';
+    const recOutName = ocrRecSession.outputNames[0]!;
+
+    for (const box of boxes) {
+      const bw = Math.max(1, box[2] - box[0]);
+      const bh = Math.max(1, box[3] - box[1]);
+      // 세로가 과도하게 긴 영역은 스킵
+      if (bh > bw * 2.5) continue;
+
+      const recH = 48;
+      const recW = Math.max(64, Math.min(320, Math.round((bw * recH) / bh)));
+      const cropped = cropCanvas(srcCanvas, box, recW, recH, 0.04);
+      const pixels = cropped.getContext('2d')!.getImageData(0, 0, recW, recH).data;
+
+      const recPlane = recW * recH;
+      const recFloat = new Float32Array(3 * recPlane);
+      for (let i = 0; i < recPlane; i++) {
+        recFloat[i] = ((pixels[i * 4] ?? 0) / 255 - 0.5) / 0.5;
+        recFloat[recPlane + i] = ((pixels[i * 4 + 1] ?? 0) / 255 - 0.5) / 0.5;
+        recFloat[2 * recPlane + i] = ((pixels[i * 4 + 2] ?? 0) / 255 - 0.5) / 0.5;
+      }
+
+      const recOut = await ocrRecSession.run({
+        [recInputName]: new ort.Tensor('float32', recFloat, [1, 3, recH, recW]),
+      });
+      const outTensor = recOut[recOutName]!;
+      const decoded = ctcDecode(outTensor.data as Float32Array, outTensor.dims, ocrDict);
+      if (decoded.text.length > 0 && decoded.confidence >= 0.35) {
+        lines.push({ text: decoded.text, confidence: decoded.confidence, box });
+      }
+    }
+
+    const parsed = parsePhilippineIdText(lines);
+    return {
+      success: Boolean(parsed.id_number || parsed.full_name || parsed.expiry_date || lines.length > 0),
+      engine: 'local-ppocr-onnx',
+      lines,
+      parsed,
+    };
+  } finally {
+    // 83MB OCR 모델 메모리를 즉시 해제 (Cache API 캐시는 남아 있어 재로딩 시 네트워크 비용 없음)
+    await releaseOcrSessions();
+  }
 }
